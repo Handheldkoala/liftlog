@@ -129,8 +129,19 @@ function liftTrend(exId) {
   }
   return { exId, pct, tired, harder, next, n: pts.length };
 }
+// Bar path and speed works on any video, no history needed.
+function vbtCard() {
+  const M = sbdMains(), lifts = [['s', 'Squat'], ['b', 'Bench'], ['d', 'Deadlift']].filter(([k]) => M[k]);
+  const cur = lifts.some(([k]) => k === UI.vbtLift) ? UI.vbtLift : lifts[0]?.[0];
+  const sv = VIDS.filter(v => v.setId && !isCardio(ex(v.exId))).sort((a, b) => (b.date || 0) - (a.date || 0)).slice(0, 4);
+  return `<div class="card ana-card"><p class="ana-t">${I.video} Bar path and speed</p>
+    <p class="ana-s">Pick a set video and tap the plate. The app follows the bar and estimates reps in reserve from bar speed. Side view is most accurate; angled up to 60° works too.</p>
+    ${lifts.length ? `${seg('vbtLift', lifts, cur, 'sm')}<button class="big-btn" data-a="vbtPick">Choose a video</button>` : ''}
+    ${sv.length ? `<p class="label">Or a video from a set</p><div class="card list">${sv.map(v => `<button class="row" data-a="vbtOpen" data-id="${v.id}"><span class="row-main"><span class="row-t">${esc(ex(v.exId).name)}</span><span class="row-s">${v.date ? new Date(v.date).toLocaleDateString() : ''}${v.analysis?.est ? ` · ${fmtN(v.analysis.est.last, 2)} m/s` : ''}</span></span>${I.chevR}</button>`).join('')}</div>` : ''}
+  </div>`;
+}
 function analyzerPane() {
-  if (S.workouts.length < 3) return `<div class="empty">Log a few more workouts and the analyzer can spot trends, fatigue and what to lift next time.</div>`;
+  if (S.workouts.length < 3) return vbtCard() + `<div class="empty">Log a few more workouts and the analyzer can also spot trends, fatigue and what to lift next time.</div>`;
   const now = Date.now(), recent = S.workouts.filter(w => w.start >= now - 60 * DAY);
   const counts = {}; for (const w of recent) for (const e of w.exercises) if (!isCardio(ex(e.exId)) && e.sets.some(working)) counts[e.exId] = (counts[e.exId] || 0) + 1;
   const main = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id]) => liftTrend(id)).filter(Boolean);
@@ -176,6 +187,7 @@ function analyzerPane() {
     <div class="card list">${bars(rr, sets30.length)}</div>
     <div class="card list">${withE.length ? bars(er, withE.length) : '<p class="muted hint" style="padding:12px 16px;margin:0">Log RPE or RIR on your sets to see how hard you train.</p>'}</div>
     <button class="link block" data-a="rpeGuide">How to rate RPE accurately</button>
+    <div class="sec-hd"><h2>Video</h2></div>${vbtCard()}
     <p class="muted hint">${sets30.length} working sets${sets30.length ? `, ${fmtN(withE.length / sets30.length * 100, 0)}% with RPE or RIR` : ''}. Most strength comes from sets at RPE 7–9.</p>`;
 }
 // Last 16 weeks, one square per day, Monday first.

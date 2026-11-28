@@ -33,7 +33,7 @@ let VIDS = [];  // video records
 const UI = {
   tab: 'train', stack: { train: [], history: [], analyze: [], library: [], profile: [] }, scroll: {}, lastKey: '',
   histSort: 'new', histQ: '', histProg: 'all', libQ: '', libSort: 'sec', libOpen: new Set(),
-  exRange: 'all', exPage: 0, exFamily: false, e1rmLow: false, repN: 5, bodyRange: '3m', profSeg: 'me', anaView: 'progress', rankMode: 'dots', heatEff: false, fbKind: 'idea', progPeriod: 'month', heatMode: 'frac',
+  exRange: 'all', exPage: 0, exFamily: false, e1rmLow: false, repN: 5, bodyRange: '3m', profSeg: 'me', anaView: 'progress', vbtLift: 's', rankMode: 'dots', heatEff: false, fbKind: 'idea', progPeriod: 'month', heatMode: 'frac',
   editW: null, varTarget: null, afterVar: null, ev: null, pasted: null, exEvs: [], urls: [], pick: null, sheetClose: null, picker: null, edit: null, vidTarget: null, noClick: false,
 };
 

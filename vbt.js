@@ -100,7 +100,7 @@ function estimateRir(exId, reps) {
 /* ---------- screen ---------- */
 let AN = null;
 function openAnalyzer(vidId) {
-  const v = VIDS.find(x => x.id === vidId); if (!v) return;
+  const v = typeof vidId === 'object' ? vidId : VIDS.find(x => x.id === vidId); if (!v) return;
   const url = URL.createObjectURL(v.blob);
   AN = { v, url, phase: 'pick', cx: 0, cy: 0, r: 0, wr: 1, mode: S.settings.vbtMode || 'side', pts: [], stop: false };
   sheet(`<div class="sh-hd"><button class="link" data-a="closeSheet">Close</button><h3>Bar path</h3><span></span></div>
@@ -194,7 +194,7 @@ async function finishTrack() {
   if (!A || !A.reps.length) { AN.phase = 'pick'; AN.pts = []; pickUI(); toast('No reps found — try tapping the plate again'); return; }
   const est = estimateRir(AN.v.exId, A.reps);
   const res = { ...A, est, k: AN.k, sk: AN.sk, at: Date.now(), mode: AN.mode, angle: wr < 1 ? Math.round(Math.acos(wr) * 180 / Math.PI) : 0 };
-  AN.v.analysis = res; await DB.putVideo(AN.v).catch(() => {});
+  AN.v.analysis = res; if (!AN.v.tmp) await DB.putVideo(AN.v).catch(() => {});
   maybeCalibrate(AN.v, res);
   showResult(res);
 }
@@ -234,6 +234,13 @@ function angTxt() {
 const VBT_ACTIONS = {
   vbtMode(el) { AN.mode = el.dataset.v; S.settings.vbtMode = AN.mode; save(); if (AN.mode === 'side') AN.wr = 1; else if (AN.wr === 1) AN.wr = .7; drawFrame(); pickUI(); },
   vbtOpen(el) { openAnalyzer(el.dataset.id); },
+  vbtLift(el) { UI.vbtLift = el.dataset.v; for (const b of el.parentElement.children) { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); } },
+  vbtPick() {
+    const M = sbdMains(), k = M[UI.vbtLift] ? UI.vbtLift : ['s', 'b', 'd'].find(x => M[x]); if (!k) return;
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'video/*';
+    inp.onchange = () => { const f = inp.files[0]; if (f) openAnalyzer({ id: 'tmp', tmp: true, exId: M[k].id, blob: f }); };
+    inp.click();
+  },
   vbtStart() { vbtTrack(); },
   vbtStop() { if (AN) AN.stop = true; },
   vbtAgain() { AN.phase = 'pick'; AN.pts = []; AN.cx = 0; delete AN.v.analysis; drawFrame(); pickUI(); },
