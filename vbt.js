@@ -30,7 +30,7 @@ function cutTemplate(g, w, cx, cy, s) {
   return { t, s, n: Math.sqrt(n) || 1 };
 }
 // Normalised cross-correlation around (px, py); coarse pass every 2 px, then a fine pass.
-function matchAt(g, w, h, T, px, py, R) {
+function matchAt(g, w, h, T, px, py, R, st = 2) {
   const { t, s, n } = T, half = s / 2;
   const score = (cx, cy) => {
     const x0 = Math.round(cx - half), y0 = Math.round(cy - half);
@@ -43,9 +43,9 @@ function matchAt(g, w, h, T, px, py, R) {
     return num / (n * (Math.sqrt(den) || 1));
   };
   let best = { x: px, y: py, c: -2 };
-  for (let dy = -R; dy <= R; dy += 2) for (let dx = -R; dx <= R; dx += 2) { const c = score(px + dx, py + dy); if (c > best.c) best = { x: px + dx, y: py + dy, c }; }
-  const b0 = { ...best };
-  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const c = score(b0.x + dx, b0.y + dy); if (c > best.c) best = { x: b0.x + dx, y: b0.y + dy, c }; }
+  for (let dy = -R; dy <= R; dy += st) for (let dx = -R; dx <= R; dx += st) { const c = score(px + dx, py + dy); if (c > best.c) best = { x: px + dx, y: py + dy, c }; }
+  const b0 = { ...best }, f = st > 2 ? 2 : 1;
+  for (let dy = -f; dy <= f; dy++) for (let dx = -f; dx <= f; dx++) { const c = score(b0.x + dx, b0.y + dy); if (c > best.c) best = { x: b0.x + dx, y: b0.y + dy, c }; }
   return best;
 }
 
@@ -56,17 +56,26 @@ function analysePath(pts, pxPerM, wr = 1) {
   const sm = pts.map((p, i) => { const a = pts.slice(Math.max(0, i - 2), i + 3); return { t: p.t, x: a.reduce((s, q) => s + q.x, 0) / a.length, y: a.reduce((s, q) => s + q.y, 0) / a.length }; });
   const ym = sm.map(p => p.y / pxPerM), xm = sm.map(p => p.x / pxPerM / Math.max(.3, wr));
   const v = sm.map((p, i) => { const a = sm[Math.max(0, i - 1)], b = sm[Math.min(sm.length - 1, i + 1)]; return b.t > a.t ? -(b.y - a.y) / pxPerM / (b.t - a.t) : 0; });
-  // Concentric phases: the bar moving up steadily over at least 12 cm.
+  // Concentric phases: from when the bar starts rising until it starts coming down again or stops rising for 0.8 s.
+  // Following the height (not the speed) keeps a slow grind through a sticking point as one rep.
   const reps = []; let i = 0;
   while (i < v.length) {
     if (v[i] > .05) {
-      let j = i; while (j + 1 < v.length && (v[j + 1] > .02 || (v[j + 2] ?? 0) > .05)) j++;
+      let j = i, top = -ym[i];
+      for (let q = i + 1; q < v.length; q++) {
+        const h = -ym[q];
+        if (h > top + .003) { top = h; j = q; }
+        else if (h < top - .025 || sm[q].t - sm[j].t > .8) break;
+      }
       const disp = ym[i] - ym[j], dur = sm[j].t - sm[i].t, peak = Math.max(...v.slice(i, j + 1));
-      // Time the rep on the raw points, from 5 % to 95 % of the way up (smoothing would stretch it).
-      const yb = pts[Math.max(0, i - 2)].y, yt = pts[Math.min(pts.length - 1, j + 2)].y, span = yb - yt;
-      let ta = sm[i].t, tb = sm[j].t;
-      for (let q = Math.max(0, i - 2); q <= Math.min(pts.length - 1, j + 2); q++) { const f = (yb - pts[q].y) / span; if (f < .05) ta = pts[q].t; if (f < .95) tb = pts[Math.min(pts.length - 1, q + 1)].t; }
-      const mcv = tb - ta > .1 ? .9 * span / pxPerM / (tb - ta) : disp / dur;
+      // Time the rep on the raw points. The first and last few cm are lost in noise, so time 5–25 % and 75–95 % of the
+      // way up and extend both ends back to standstill, assuming the bar speeds up and slows down smoothly.
+      const lo = Math.max(0, i - 4), hi = Math.min(pts.length - 1, j + 3);
+      let yb = -Infinity, yt = Infinity; for (let q = lo; q <= hi; q++) { if (q <= i + 1) yb = Math.max(yb, pts[q].y); if (q >= j - 2) yt = Math.min(yt, pts[q].y); }
+      const span = yb - yt, cross = fr => { for (let q = lo + 1; q <= hi; q++) { const f0 = (yb - pts[q - 1].y) / span, f1 = (yb - pts[q].y) / span; if (f1 >= fr && f0 < fr) return pts[q - 1].t + (pts[q].t - pts[q - 1].t) * (fr - f0) / (f1 - f0); } return NaN; };
+      const t05 = cross(.05), t25 = cross(.25), t75 = cross(.75), t95 = cross(.95), K = .809;   // √.05 / (√.25 − √.05)
+      const T = (t95 + (t95 - t75) * K) - (t05 - (t25 - t05) * K);
+      const mcv = T > .1 && isFinite(T) ? Math.min(span / pxPerM / T, .9 * span / pxPerM / (t95 - t05)) : disp / dur;
       if (disp > .12 && dur > .15) reps.push({ mcv, peak, rom: disp, t0: sm[i].t, t1: sm[j].t });
       i = j + 1;
     } else i++;
@@ -143,7 +152,7 @@ function pickUI() {
   const vid = $('#vbt-v'), d = vid.duration || 0;
   const ang = AN.mode === 'angle';
   $('#vbt-ui').innerHTML = `${seg('vbtMode', [['side', 'Side view · most accurate'], ['angle', 'Angled · up to 60°']], AN.mode, 'sm')}
-    <p class="muted hint">${AN.cx ? `Make the ${ang ? 'oval' : 'circle'} match the plate, then start.` : 'Move to the start of the set, then tap the centre of the plate.'} ${ang ? 'Keep the phone level and still, at roughly the height of the bar. Speed is about 5–10% less precise than from the side.' : 'Film straight from the side with the phone still and the whole plate visible.'}</p>
+    <p class="muted hint">${AN.cx ? `Make the ${ang ? 'oval' : 'circle'} match the plate, then start.` : 'Move to the start of the set, then tap the centre of the plate.'} ${liftKind(AN.v.exId) === 'bench' ? 'Bench: film at bench height, from outside the rack so the uprights don\'t cover the plate. ' : ''}${ang ? 'Keep the phone level and still, at roughly the height of the bar. Speed is about 5–10% less precise than from the side.' : 'Film straight from the side with the phone still and the whole plate visible.'}</p>
     <p class="label">Position in video</p><input type="range" class="range" id="vbt-t" min="0" max="${d.toFixed(2)}" step="0.03" value="${vid.currentTime}">
     ${AN.cx ? `<p class="label">Plate ${ang ? 'height' : 'size'}</p><input type="range" class="range" id="vbt-r" min="8" max="${Math.round($('#vbt-c').height / 2.5)}" value="${AN.r}">` : ''}
     ${AN.cx && ang ? `<p class="label">Plate width <span class="muted" id="vbt-ang">${angTxt()}</span></p><input type="range" class="range" id="vbt-w" min="25" max="100" value="${Math.round(AN.wr * 100)}">` : ''}
@@ -153,7 +162,7 @@ function pickUI() {
   if ($('#vbt-w')) $('#vbt-w').oninput = e => { AN.wr = +e.target.value / 100; $('#vbt-ang').textContent = angTxt(); drawFrame(); };
 }
 async function vbtTrack() {
-  const vid = $('#vbt-v'); AN.phase = 'track'; AN.pts = []; AN.stop = false;
+  const vid = $('#vbt-v'); AN.phase = 'track'; AN.pts = []; AN.stop = false; AN.lostAt = 0;
   $('#vbt-ui').innerHTML = `<div class="vbt-prog"><i id="vbt-p"></i></div><p class="muted hint center" id="vbt-msg">Following the plate…</p><button class="big-btn ghost" data-a="vbtStop">Stop here</button>`;
   const sc = AN.sk / AN.k, small = AN.sctx;
   const grab = () => { small.drawImage(vid, 0, 0, TRACK_W, AN.sh); return grayOf(small, TRACK_W, AN.sh); };
@@ -164,6 +173,7 @@ async function vbtTrack() {
   const T0 = { t: T.t.slice(), s: T.s, n: T.n };
   const t0 = vid.currentTime; AN.pts.push({ t: t0, x: px, y: py });
   AN.pxPerM = (AN.r * 2 * sc) / PLATE_M;
+  const dt = 1 / 30;
   const step = t => {
     g = grab();
     const R = Math.max(8, Math.round(side * .6));
@@ -171,18 +181,24 @@ async function vbtTrack() {
     const m0 = matchAt(g, TRACK_W, AN.sh, T0, px, py, R), m1 = matchAt(g, TRACK_W, AN.sh, T, px, py, R);
     let m = m0.c >= m1.c - .05 ? m0 : m1;
     if (m.c < .5) { const w = matchAt(g, TRACK_W, AN.sh, T0, px, py, side * 3); if (w.c > m.c) m = w; }   // fast move or a skipped frame
-    if (m.c < .35) { if (++lost > 6) return false; return true; } lost = 0;
-    px = m.x; py = m.y; AN.pts.push({ t, x: px, y: py });
+    // A jump faster than 3.5 m/s is not the bar: it latched onto something else (an upright, a hand).
+    const last = AN.pts[AN.pts.length - 1], jump = Math.hypot(m.x - last.x, m.y - last.y) / AN.pxPerM / Math.max(dt, t - last.t);
+    if (m.c < .45 || jump > 3.5) {
+      lost++;
+      // Hidden for a moment (rack upright, spotter): look for the plate across the whole frame.
+      if (lost > 2) { const w = matchAt(g, TRACK_W, AN.sh, T0, TRACK_W / 2, AN.sh / 2, Math.max(TRACK_W, AN.sh), 4); if (w.c > .6) { m = w; } else return lost < 90; }
+      else return true;
+    }
+    lost = 0; px = m.x; py = m.y; AN.pts.push({ t, x: px, y: py });
     if (m.c > .75) { const N = cutTemplate(g, TRACK_W, px, py, side); for (let i = 0; i < T.t.length; i++) T.t[i] = T.t[i] * .9 + N.t[i] * .1; let n = 0; for (const v of T.t) n += v * v; T.n = Math.sqrt(n) || 1; }
     drawFrame(); const p = $('#vbt-p'); if (p) p.style.width = `${Math.min(100, (t - t0) / ((vid.duration - t0) || 1) * 100).toFixed(0)}%`;
     return true;
   };
   // Step through the video by seeking: slower than playing but works the same everywhere and never skips frames.
-  const dt = 1 / 30;
   for (let t = t0 + dt; t < vid.duration && !AN?.stop; t += dt) {
     await new Promise(res => { vid.onseeked = res; vid.currentTime = t; });
     if (!AN) return;
-    if (!step(t)) { $('#vbt-msg') && ($('#vbt-msg').textContent = 'Lost the plate — stopped here.'); break; }
+    if (!step(t)) { AN.lostAt = t; break; }
   }
   vid.onseeked = null;
   if (!AN) return;
@@ -191,7 +207,12 @@ async function vbtTrack() {
 async function finishTrack() {
   const wr = AN.mode === 'angle' ? AN.wr : 1;
   const A = analysePath(AN.pts, AN.pxPerM, wr);
-  if (!A || !A.reps.length) { AN.phase = 'pick'; AN.pts = []; pickUI(); toast('No reps found — try tapping the plate again'); return; }
+  if (!A || !A.reps.length) {
+    const t0 = AN.pts[0]?.t || 0, rise = AN.pts.length ? (Math.max(...AN.pts.map(p => p.y)) - Math.min(...AN.pts.map(p => p.y))) / AN.pxPerM * 100 : 0;
+    const why = AN.lostAt && AN.lostAt - t0 < 4 ? `Lost the plate ${fmtN(AN.lostAt - t0, 1)} s in — make sure it isn't hidden behind the rack or a hand.`
+      : rise < 12 ? `The plate only moved ${Math.round(rise)} cm — check the circle sits on the plate and is the right size.` : 'Try starting just before the first rep and tapping the centre of the plate.';
+    AN.phase = 'pick'; AN.pts = []; pickUI(); $('#vbt-ui').insertAdjacentHTML('afterbegin', `<div class="card ana-card warn"><p class="ana-t">No reps found</p><p class="ana-s">${why}</p></div>`); return;
+  }
   const est = estimateRir(AN.v.exId, A.reps);
   const res = { ...A, est, k: AN.k, sk: AN.sk, at: Date.now(), mode: AN.mode, angle: wr < 1 ? Math.round(Math.acos(wr) * 180 / Math.PI) : 0 };
   AN.v.analysis = res; if (!AN.v.tmp) await DB.putVideo(AN.v).catch(() => {});
@@ -213,8 +234,12 @@ function maybeCalibrate(v, res) {
   list.push({ vid: v.id, v: Math.round(res.est.last * 1000) / 1000, rir: 10 - rpe }); save();
   res.calibrated = true;
 }
+// Typical bar travel per lift. Well outside this, the plate circle was probably the wrong size, so speeds are off too.
+const ROM_OK = { squat: [.35, .95], bench: [.18, .6], deadlift: [.35, .8], other: [.12, 1.2] };
 function showResult(r) {
   AN.phase = 'done'; drawFrame(r.path.map(([x, y]) => ({ x, y })));
+  const rom = r.reps.map(x => x.rom).sort((a, b) => a - b)[r.reps.length >> 1], [lo, hi] = ROM_OK[liftKind(AN.v.exId)];
+  const romWarn = rom < lo || rom > hi;
   const f = setOfVideo(AN.v), est = r.est, maxV = Math.max(...r.reps.map(x => x.peak), .1);
   const logged = f && isFinite(rpeOf({ e: f.s.e, et: f.e.et }));
   $('#vbt-ui').innerHTML = `${est ? `<div class="card ana-card"><p class="ana-t">${I.target} About ${fmtN(est.rir)} rep${est.rir === 1 ? '' : 's'} in reserve${est.rir <= 4 ? ` · RPE ${fmtN(10 - est.rir)}` : ''}</p>
@@ -222,8 +247,9 @@ function showResult(r) {
     <div class="stats three"><div class="stat"><div class="k">Reps</div><div class="v">${r.reps.length}</div></div>
       <div class="stat"><div class="k">Best rep</div><div class="v">${fmtN(Math.max(...r.reps.map(x => x.mcv)), 2)}</div><div class="d">m/s average</div></div>
       <div class="stat"><div class="k">Bar drift</div><div class="v">${fmtN(r.drift, 0)}</div><div class="d">cm sideways${r.mode === 'angle' ? ', corrected' : ''}</div></div></div>
+    ${romWarn ? `<div class="card ana-card warn"><p class="ana-t">Check the plate size</p><p class="ana-s">The bar moved ${Math.round(rom * 100)} cm per rep, which is unusual for this lift. Speeds scale with the circle you drew, so tap Track again and match it closely to the plate's outer edge.</p></div>` : ''}
     <div class="card list">${r.reps.map((x, i) => `<div class="mbar static"><span>Rep ${i + 1}</span><span class="bar"><i style="width:${(x.mcv / maxV * 100).toFixed(0)}%"></i></span><b>${fmtN(x.mcv, 2)}</b></div>`).join('')}</div>
-    <p class="muted hint">Average upward speed per rep, in m/s. Speed dropping a lot from the first rep to the last means you were close to failure.${r.calibrated || logged ? ' Your logged RPE on this set was saved to calibrate future estimates.' : ''}</p>
+    <p class="muted hint">Average upward speed per rep, in m/s. The bar travelled about ${Math.round(rom * 100)} cm per rep. Speed dropping a lot from the first rep to the last means you were close to failure.${r.calibrated || logged ? ' Your logged RPE on this set was saved to calibrate future estimates.' : ''}</p>
     ${f && !logged && est && est.rir <= 4 ? `<button class="big-btn" data-a="vbtUse">Log RPE ${fmtN(10 - est.rir)} on this set</button>` : ''}
     <button class="big-btn ghost" data-a="vbtAgain">Track again</button>`;
 }
