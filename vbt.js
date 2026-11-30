@@ -111,7 +111,7 @@ let AN = null;
 function openAnalyzer(vidId) {
   const v = typeof vidId === 'object' ? vidId : VIDS.find(x => x.id === vidId); if (!v) return;
   const url = URL.createObjectURL(v.blob);
-  AN = { v, url, phase: 'pick', cx: 0, cy: 0, r: 0, wr: 1, mode: S.settings.vbtMode || 'side', pts: [], stop: false };
+  AN = { v, url, phase: 'pick', cx: 0, cy: 0, r: 0, wr: 1, rot: 0, mode: S.settings.vbtMode || 'side', pts: [], stop: false };
   sheet(`<div class="sh-hd"><button class="link" data-a="closeSheet">Close</button><h3>Bar path</h3><span></span></div>
     <div class="sh-body vbt"><div class="vbt-stage"><canvas id="vbt-c"></canvas><video id="vbt-v" muted playsinline preload="auto" src="${url}"></video></div>
     <div id="vbt-ui"></div></div>`, { cls: 'full', onClose: () => { if (AN) { AN.stop = true; URL.revokeObjectURL(AN.url); AN = null; } } });
@@ -141,7 +141,11 @@ function drawFrame(path) {
   const c = $('#vbt-c'), vid = $('#vbt-v'); if (!c || !vid) return;
   const x = c.getContext('2d'); x.drawImage(vid, 0, 0, c.width, c.height);
   const acc = getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() || '#fff';
-  if (AN.phase === 'pick' && AN.cx) { x.strokeStyle = acc; x.lineWidth = 2.5; x.beginPath(); x.ellipse(AN.cx, AN.cy, AN.r * (AN.mode === 'angle' ? AN.wr : 1), AN.r, 0, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(AN.cx, AN.cy, 3, 0, Math.PI * 2); x.fillStyle = acc; x.fill(); }
+  if (AN.phase === 'pick' && AN.cx) {
+    const ang = AN.mode === 'angle', ro = ang ? AN.rot * Math.PI / 180 : 0;
+    if (ang) { const L = c.height; x.save(); x.setLineDash([6, 6]); x.strokeStyle = 'rgba(255,255,255,.75)'; x.lineWidth = 1.5; x.beginPath(); x.moveTo(AN.cx - Math.sin(ro) * L, AN.cy + Math.cos(ro) * L); x.lineTo(AN.cx + Math.sin(ro) * L, AN.cy - Math.cos(ro) * L); x.stroke(); x.restore(); }
+    x.strokeStyle = acc; x.lineWidth = 2.5; x.beginPath(); x.ellipse(AN.cx, AN.cy, AN.r * (ang ? AN.wr : 1), AN.r, ro, 0, Math.PI * 2); x.stroke(); x.beginPath(); x.arc(AN.cx, AN.cy, 3, 0, Math.PI * 2); x.fillStyle = acc; x.fill();
+  }
   const pts = path || AN.pts;
   if (pts.length > 1) {
     const f = AN.k / AN.sk; x.strokeStyle = '#ff9f0a'; x.lineWidth = 3; x.lineJoin = 'round'; x.beginPath();
@@ -151,14 +155,16 @@ function drawFrame(path) {
 function pickUI() {
   const vid = $('#vbt-v'), d = vid.duration || 0;
   const ang = AN.mode === 'angle';
-  $('#vbt-ui').innerHTML = `${seg('vbtMode', [['side', 'Side view · most accurate'], ['angle', 'Angled · up to 60°']], AN.mode, 'sm')}
-    <p class="muted hint">${AN.cx ? `Make the ${ang ? 'oval' : 'circle'} match the plate, then start.` : 'Move to the start of the set, then tap the centre of the plate.'} ${liftKind(AN.v.exId) === 'bench' ? 'Bench: film at bench height, from outside the rack so the uprights don\'t cover the plate. ' : ''}${ang ? 'Keep the phone level and still, at roughly the height of the bar. Speed is about 5–10% less precise than from the side.' : 'Film straight from the side with the phone still and the whole plate visible.'}</p>
+  $('#vbt-ui').innerHTML = `${seg('vbtMode', [['side', 'Side view · most accurate'], ['angle', 'Angled or tilted']], AN.mode, 'sm')}
+    <p class="muted hint">${AN.cx ? `Make the ${ang ? 'oval' : 'circle'} match the plate, then start.` : 'Move to the start of the set, then tap the centre of the plate.'} ${liftKind(AN.v.exId) === 'bench' ? 'Bench: film at bench height, from outside the rack so the uprights don\'t cover the plate. ' : ''}${ang ? 'If the phone was tilted, turn the dashed line until it follows something straight up and down, like the rack. Speed is about 5–10% less precise than straight from the side.' : 'Film straight from the side with the phone still and the whole plate visible.'}</p>
     <p class="label">Position in video</p><input type="range" class="range" id="vbt-t" min="0" max="${d.toFixed(2)}" step="0.03" value="${vid.currentTime}">
     ${AN.cx ? `<p class="label">Plate ${ang ? 'height' : 'size'}</p><input type="range" class="range" id="vbt-r" min="8" max="${Math.round($('#vbt-c').height / 2.5)}" value="${AN.r}">` : ''}
-    ${AN.cx && ang ? `<p class="label">Plate width <span class="muted" id="vbt-ang">${angTxt()}</span></p><input type="range" class="range" id="vbt-w" min="25" max="100" value="${Math.round(AN.wr * 100)}">` : ''}
+    ${AN.cx && ang ? `<p class="label">Plate width <span class="muted" id="vbt-ang">${angTxt()}</span></p><input type="range" class="range" id="vbt-w" min="25" max="200" value="${Math.round(AN.wr * 100)}">` : ''}
+    ${AN.cx && ang ? `<p class="label">Straight up <span class="muted" id="vbt-rv">${rotTxt()}</span></p><input type="range" class="range" id="vbt-rot" min="-30" max="30" step="0.5" value="${AN.rot}">` : ''}
     <button class="big-btn" data-a="vbtStart" ${AN.cx ? '' : 'disabled'}>Track the bar</button>`;
   $('#vbt-t').oninput = e => { vid.currentTime = +e.target.value; };
   if ($('#vbt-r')) $('#vbt-r').oninput = e => { AN.r = +e.target.value; drawFrame(); };
+  if ($('#vbt-rot')) $('#vbt-rot').oninput = e => { AN.rot = +e.target.value; $('#vbt-rv').textContent = rotTxt(); drawFrame(); };
   if ($('#vbt-w')) $('#vbt-w').oninput = e => { AN.wr = +e.target.value / 100; $('#vbt-ang').textContent = angTxt(); drawFrame(); };
 }
 async function vbtTrack() {
@@ -205,8 +211,10 @@ async function vbtTrack() {
   finishTrack();
 }
 async function finishTrack() {
-  const wr = AN.mode === 'angle' ? AN.wr : 1;
-  const A = analysePath(AN.pts, AN.pxPerM, wr);
+  const wr = AN.mode === 'angle' ? AN.wr : 1, ro = AN.mode === 'angle' ? AN.rot * Math.PI / 180 : 0;
+  const turn = (x, y, a) => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
+  const A = analysePath(ro ? AN.pts.map(p => ({ t: p.t, ...turn(p.x, p.y, -ro) })) : AN.pts, AN.pxPerM, wr);
+  if (A && ro) A.path = A.path.map(([x, y]) => { const p = turn(x, y, ro); return [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10]; });
   if (!A || !A.reps.length) {
     const t0 = AN.pts[0]?.t || 0, rise = AN.pts.length ? (Math.max(...AN.pts.map(p => p.y)) - Math.min(...AN.pts.map(p => p.y))) / AN.pxPerM * 100 : 0;
     const why = AN.lostAt && AN.lostAt - t0 < 4 ? `Lost the plate ${fmtN(AN.lostAt - t0, 1)} s in — make sure it isn't hidden behind the rack or a hand.`
@@ -214,7 +222,7 @@ async function finishTrack() {
     AN.phase = 'pick'; AN.pts = []; pickUI(); $('#vbt-ui').insertAdjacentHTML('afterbegin', `<div class="card ana-card warn"><p class="ana-t">No reps found</p><p class="ana-s">${why}</p></div>`); return;
   }
   const est = estimateRir(AN.v.exId, A.reps);
-  const res = { ...A, est, k: AN.k, sk: AN.sk, at: Date.now(), mode: AN.mode, angle: wr < 1 ? Math.round(Math.acos(wr) * 180 / Math.PI) : 0 };
+  const res = { ...A, est, k: AN.k, sk: AN.sk, at: Date.now(), mode: AN.mode, angle: wr !== 1 ? Math.round(Math.acos(Math.min(wr, 1 / wr)) * 180 / Math.PI) : 0, rot: ro ? AN.rot : 0 };
   AN.v.analysis = res; if (!AN.v.tmp) await DB.putVideo(AN.v).catch(() => {});
   maybeCalibrate(AN.v, res);
   showResult(res);
@@ -243,7 +251,7 @@ function showResult(r) {
   const f = setOfVideo(AN.v), est = r.est, maxV = Math.max(...r.reps.map(x => x.peak), .1);
   const logged = f && isFinite(rpeOf({ e: f.s.e, et: f.e.et }));
   $('#vbt-ui').innerHTML = `${est ? `<div class="card ana-card"><p class="ana-t">${I.target} About ${fmtN(est.rir)} rep${est.rir === 1 ? '' : 's'} in reserve${est.rir <= 4 ? ` · RPE ${fmtN(10 - est.rir)}` : ''}</p>
-      <p class="ana-s">Last rep moved at ${fmtN(est.last, 2)} m/s (${est.how}). ${r.mode === 'angle' ? `Filmed at about ${r.angle}°, so speeds are roughly ±10%.` : ''} Treat it as a rough guide.</p></div>` : ''}
+      <p class="ana-s">Last rep moved at ${fmtN(est.last, 2)} m/s (${est.how}). ${r.mode === 'angle' && (r.angle || r.rot) ? `Filmed ${r.angle ? `at about ${r.angle}°` : 'tilted'}, so speeds are roughly ±10%.` : ''} Treat it as a rough guide.</p></div>` : ''}
     <div class="stats three"><div class="stat"><div class="k">Reps</div><div class="v">${r.reps.length}</div></div>
       <div class="stat"><div class="k">Best rep</div><div class="v">${fmtN(Math.max(...r.reps.map(x => x.mcv)), 2)}</div><div class="d">m/s average</div></div>
       <div class="stat"><div class="k">Bar drift</div><div class="v">${fmtN(r.drift, 0)}</div><div class="d">cm sideways${r.mode === 'angle' ? ', corrected' : ''}</div></div></div>
@@ -253,10 +261,13 @@ function showResult(r) {
     ${f && !logged && est && est.rir <= 4 ? `<button class="big-btn" data-a="vbtUse">Log RPE ${fmtN(10 - est.rir)} on this set</button>` : ''}
     <button class="big-btn ghost" data-a="vbtAgain">Track again</button>`;
 }
+// Narrower than tall: the phone was turned to the side. Wider than tall: it was tilted up or down.
 function angTxt() {
-  const a = Math.round(Math.acos(Math.min(1, AN.wr)) * 180 / Math.PI);
-  return `· camera at about ${a}°${a > 60 ? ' — too steep, results will be off' : ''}`;
+  const w = AN.wr, a = Math.round(Math.acos(Math.min(w, 1 / w)) * 180 / Math.PI);
+  if (a < 3) return '· straight on';
+  return `· ${w < 1 ? 'turned to the side' : 'tilted up or down'} about ${a}°${a > 60 ? ' — too steep, results will be off' : ''}`;
 }
+function rotTxt() { const r = AN.rot; return Math.abs(r) < .5 ? '· level' : `· turned ${Math.abs(r)}°`; }
 const VBT_ACTIONS = {
   vbtMode(el) { AN.mode = el.dataset.v; S.settings.vbtMode = AN.mode; save(); if (AN.mode === 'side') AN.wr = 1; else if (AN.wr === 1) AN.wr = .7; drawFrame(); pickUI(); },
   vbtOpen(el) { openAnalyzer(el.dataset.id); },
