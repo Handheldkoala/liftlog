@@ -57,7 +57,7 @@ const RPE_ACTIONS = {
   },
   rpeEt(el) {
     const T = UI.rpeTarget; if (!T) return;
-    const e = getW(T.k).exercises[T.ei]; e.et = el.dataset.v; save(); render();
+    const e = getW(T.k).exercises[T.ei]; e.et = el.dataset.v; ex(e.exId).et = e.et; save(); render();
     for (const b of el.parentElement.children) { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); }
   },
 };

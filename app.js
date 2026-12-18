@@ -113,22 +113,31 @@ function setLabel(s, et, cardio) {
 
 /* ---------- workouts ---------- */
 const newSet = (pw = '', pr = '') => ({ id: uid(), w: '', r: '', e: '', done: false, doneAt: null, restAfter: null, pw: String(pw ?? ''), pr: String(pr ?? '') });
-function placeholders(exId, n, reps) {
-  const last = sessionsFor(exId)[0];
+// The last session of an exercise, preferring the last time it was done in the same program.
+function lastFor(exId, programId) {
+  const all = sessionsFor(exId);
+  return (programId && all.find(x => x.w.programId === programId)) || all[0] || null;
+}
+// Suggested weight and reps per set. Both come from the same set last time, so they always belong together.
+function placeholders(exId, n, reps, programId = S.active?.programId) {
+  const last = lastFor(exId, programId);
   const work = last ? last.sets.filter(s => !s.warm) : [];
   return Array.from({ length: n }, (_, i) => {
     const ls = work[Math.min(i, work.length - 1)];
-    return [S.settings.autofill && ls ? ls.w : '', reps || (ls ? ls.r : '') || S.settings.defReps || ''];
+    if (ls) return [S.settings.autofill ? ls.w : '', ls.r, !!ls.pin];
+    return ['', reps || S.settings.defReps || '', false];
   });
 }
-function makeEntry(exId, n, reps) {
+// RPE / RIR / off is remembered per exercise once you pick it.
+const etFor = x => isCardio(x) ? 'off' : (x.et || S.settings.effort);
+function makeEntry(exId, n, reps, programId) {
   n = Math.max(1, +n || +S.settings.defSets || 3);
-  return { id: uid(), exId, et: isCardio(ex(exId)) ? 'off' : S.settings.effort, fold: false, sets: placeholders(exId, n, reps).map(([w, r]) => newSet(w, r)) };
+  return { id: uid(), exId, et: etFor(ex(exId)), fold: false, sets: placeholders(exId, n, reps, programId).map(([w, r, pin]) => Object.assign(newSet(w, r), pin ? { pin: true } : {})) };
 }
 function startWorkout(name, programId, items) {
   if (S.active) { goWorkout(); toast('Finish this workout first'); return; }
   S.active = { id: uid(), name: name || '', programId: programId || null, start: Date.now(), end: null, notes: '', lastDoneAt: null, lastLabel: '',
-    exercises: (items || []).map(it => makeEntry(it.exId, it.sets, it.reps)) };
+    exercises: (items || []).map(it => makeEntry(it.exId, it.sets, it.reps, programId)) };
   save(); UI.tab = 'train'; UI.stack.train = []; render('push');
 }
 function recomputeRests(w) {
@@ -300,20 +309,28 @@ function exCard(e, ei, k) {
     <button class="icon-btn sm" data-a="exMenu" data-w="${k}" data-ei="${ei}" aria-label="More options">${I.more}</button></div>`;
   const ssTag = e.ss ? `<p class="ss-tag">Superset${(() => { const o = w.exercises.filter(y => y.ss === e.ss && y !== e).map(y => ex(y.exId).name); return o.length ? ' with ' + esc(o.join(', ')) : ''; })()}</p>` : '';
   if (e.fold) return `<section class="card excard folded ${e.ss ? 'ss' : ''}" data-ri="${ei}">${ssTag}${head}</section>`;
-  const last = live ? sessionsFor(e.exId)[0] : null;
+  const last = live ? lastFor(e.exId, w.programId) : null;
   let n = 0;
   return `<section class="card excard ${e.ss ? 'ss' : ''}" data-ri="${ei}">${ssTag}${head}
     ${fam ? `<button class="var-chip" data-a="switchVar" data-w="${k}" data-ei="${ei}">${isMain(x) ? 'Variations' : 'Variation of ' + esc(mainOf(x).name)}${I.chevD}</button>` : ''}
     ${x.note ? `<p class="ex-note">${I.note}<span>${esc(x.note)}</span></p>` : ''}
-    ${last ? `<p class="ex-last">Last time, ${fmtDate(last.w.start, { day: 'numeric', month: 'short' })}: ${last.sets.map(s => setLabel(s, undefined, cardio)).join(', ')}</p>` : ''}
+    ${e.dn ? `<p class="ex-dnote">${esc(e.dn)}</p>` : ''}
+    ${last ? `<p class="ex-last">Last time${w.programId && last.w.programId === w.programId ? ' in this program' : ''}, ${fmtDate(last.w.start, { day: 'numeric', month: 'short' })}: ${last.sets.map(s => setLabel(s, undefined, cardio)).join(', ')}</p>` : ''}
     <div class="set-row head" style="grid-template-columns:${cols}"><span>Set</span><span>${cardio ? 'km' : 'kg'}</span><span>${cardio ? 'Min' : 'Reps'}</span>${hasE ? `<button class="et" data-a="rpeGuide" data-w="${k}" data-ei="${ei}" aria-label="${e.et} guide">${e.et}${svgIcon(UI_ICONS.info, 13)}</button>` : ''}${live ? '<span></span>' : ''}</div>
     ${e.sets.map((s, si) => setRow(e, s, k, ei, si, s.warm ? 'W' : ++n, cols, hasE, live, cardio)).join('')}
     <button class="add-set" data-a="addSet" data-w="${k}" data-ei="${ei}">${I.plus} Add set</button></section>`;
 }
+// A gym pin adds its own weight to the stack. It is counted in the set's weight, so volume, PRs and 1RMs include it.
+const pinKg = () => num(S.settings.pin) || .897;
+function togglePin(s) {
+  const p = pinKg(), r3 = v => String(Math.round(v * 1000) / 1000);
+  if (s.pin) { delete s.pin; if (num(s.w) > 0) s.w = r3(num(s.w) - p); else if (num(s.pw) > 0) s.pw = r3(num(s.pw) - p); }
+  else { s.pin = true; if (num(s.w) > 0) s.w = r3(num(s.w) + p); else if (num(s.pw) > 0) s.pw = r3(num(s.pw) + p); }
+}
 function setExtras(s) {
   const v = VIDS.filter(x => x.setId === s.id);
-  if (!s.note && !v.length) return '';
-  return `<div class="set-x">${v.map(x => `<button class="set-vid" data-a="playVideo" data-id="${x.id}">${svgIcon(UI_ICONS.play, 12)} ${x.analysis?.est ? `${fmtN(x.analysis.est.last, 2)} m/s · ~${fmtN(x.analysis.est.rir)} RIR` : 'Video'}</button>`).join('')}${s.note ? `<span>${esc(s.note)}</span>` : ''}</div>`;
+  if (!s.note && !v.length && !s.pin) return '';
+  return `<div class="set-x">${s.pin ? `<span class="pin-tag">incl. ${fmtN(pinKg(), 3)} kg gym pin</span>` : ''}${v.map(x => `<button class="set-vid" data-a="playVideo" data-id="${x.id}">${svgIcon(UI_ICONS.play, 12)} ${x.analysis?.est ? `${fmtN(x.analysis.est.last, 2)} m/s · ~${fmtN(x.analysis.est.rir)} RIR` : 'Video'}</button>`).join('')}${s.note ? `<span>${esc(s.note)}</span>` : ''}</div>`;
 }
 // Warm-up ramp to the first working weight: empty bar, then about 40 / 60 / 80 %.
 function addWarmups(e) {
@@ -425,6 +442,7 @@ function vWorkout(id) {
     ${w.exercises.map(e => { const x = ex(e.exId), cardio = isCardio(x); const vids = VIDS.filter(v => v.workoutId === w.id && v.exId === e.exId); let n = 0; return `<section class="card excard">
       <div class="ex-hd"><button class="ex-title" data-a="openExercise" data-id="${x.id}">${icon(x.icon)}<span class="ex-name"><span>${esc(x.name)}</span></span></button>
       <button class="icon-btn sm" data-a="addVideo" data-ex="${x.id}" data-w="${w.id}" aria-label="Add video">${I.video}</button></div>
+      ${e.dn ? `<p class="ex-dnote">${esc(e.dn)}</p>` : ''}
       <div style="margin-top:8px">${e.sets.map(s => `<div class="wd-set"><span class="n">${s.warm ? 'W' : ++n}</span><span>${setLabel(s, e.et, cardio)}${s.isPR ? '<span class="pr">PR</span>' : ''}</span><span class="r">${s.restAfter != null ? fmtClock(s.restAfter) + ' rest' : ''}</span></div>${setExtras(s)}`).join('')}</div>
       ${vids.length ? vidGrid(vids) : ''}</section>`; }).join('')}
     ${w.notes ? `<div class="card"><div class="muted" style="font-size:13px;font-weight:600;margin-bottom:4px">Notes</div>${esc(w.notes).replace(/\n/g, '<br>')}</div>` : ''}
@@ -932,7 +950,7 @@ function openExEdit(id, preset = {}) {
     <p class="label">Logged as</p>${seg('editKind', [['', 'Weight & reps'], ['cardio', 'Time & distance']], x.kind || '')}
     <p class="label">Muscles</p><p class="muted hint">Tap once for main muscle (1 set), twice for helping muscle (½ set).</p>
     <div class="chips" id="m-chips">${muscleChips(UI.edit.m)}</div>
-    <p class="label">Note</p><textarea class="notes small" data-bind="edit.note" placeholder="Seat height, grip, cues…">${esc(x.note || '')}</textarea>
+    <p class="label">Machine settings</p><textarea class="notes small" data-bind="edit.note" placeholder="Seat height, grip, cues…">${esc(x.note || '')}</textarea>
     <p class="label">Icon</p><div class="icon-grid">${Object.keys(EX_ICONS).map(k => `<button class="icon-cell ${k === x.icon ? 'on' : ''}" data-a="editIcon" data-k="${k}" aria-label="${k} icon">${icon(k, 30)}</button>`).join('')}</div>
     ${id ? `<div class="sec-hd"></div><button class="big-btn ghost" data-a="newVariation" data-id="${isMain(x) ? id : x.parent}">${I.plus} New variation of ${esc(mainOf(x).name)}</button><button class="big-btn ghost danger" data-a="deleteEx" data-id="${id}">Delete exercise</button>` : ''}</div>`, { cls: 'full' });
   if (!id) setTimeout(() => $('[data-bind="edit.name"]')?.focus(), 350);
@@ -976,6 +994,7 @@ async function openSettings() {
         <span class="stepper"><button data-a="stepPref" data-k="defSets" data-d="-1" aria-label="Fewer">${I.minus}</button><b id="pref-defSets">${st.defSets}</b><button data-a="stepPref" data-k="defSets" data-d="1" aria-label="More">${I.plus}</button></span></div>
       <div class="row"><span class="row-main"><span class="row-t">Default reps</span><span class="row-s">Used when there's no earlier session</span></span><input class="mini" inputmode="numeric" data-bind="pref:defReps" value="${esc(st.defReps)}" placeholder="–" aria-label="Default reps"></div>
       <div class="row"><span class="row-main"><span class="row-t">Bar weight</span><span class="row-s">For the plate calculator</span></span><input class="mini" inputmode="decimal" data-bind="pref:bar" value="${esc(st.bar)}" aria-label="Bar weight in kg"> <span class="muted">kg</span></div>
+      <div class="row"><span class="row-main"><span class="row-t">Gym pin weight</span><span class="row-s">Added when you mark a set "Gym pin used"</span></span><input class="mini" inputmode="decimal" data-bind="pref:pin" value="${esc(st.pin ?? .897)}" aria-label="Gym pin weight in kg"> <span class="muted">kg</span></div>
       <div class="row"><span class="row-main"><span class="row-t">Fill in last weights</span><span class="row-s">Suggests what you lifted last time</span></span>${sw(st.autofill, 'togglePref', 'autofill')}</div>
       <div class="row"><span class="row-main"><span class="row-t">Keep screen on</span><span class="row-s">While a workout is running</span></span>${sw(st.wake, 'togglePref', 'wake')}</div>
     </div>
@@ -1008,7 +1027,10 @@ async function exportData() {
 function whatsNew() {
   sheet(`<div class="sh-hd"><span></span><h3>What's new</h3><button class="link strong" data-a="closeSheet">Done</button></div>
     <div class="sh-body"><h2 style="margin:4px 4px 12px">Lift Log ${APP_VERSION}</h2><div class="card list news">
-    ${[['info', 'RPE guide', 'Tap the ⓘ next to RPE above your sets for a short guide to rating effort accurately.'],
+    ${[['note', 'Notes and machine settings', 'In an exercise’s ⋯ menu: a note for today, and machine settings that show every time you do it.'],
+      ['plus', 'Gym pin', 'Tap a set number and choose “Gym pin used” to add the pin’s weight (set it in Settings).'],
+      ['check', 'Fixes', 'Suggested weight and reps now come from the same set last time in this program. RPE or RIR is remembered per exercise. The video analyzer is less quick to call a set RPE 10 and learns from how hard sets felt.'],
+      ['info', 'RPE guide', 'Tap the ⓘ next to RPE above your sets for a short guide to rating effort accurately.'],
       ['video', 'Angled videos', 'The bar path analyzer also works when filmed at an angle (up to about 60°). Side view stays the most accurate.'],
       ['video', 'Bar path and speed (experimental)', 'Open a set video and tap the plate: the app follows the bar, measures speed per rep and estimates reps in reserve. Log RPE on analysed sets and it calibrates to you.'],
       ['heart', 'Friends', 'Turn on sharing under Profile → Friends to get a friend code. Add friends, see their workouts and give likes. Only friends you add can see your summary — never notes, videos or bodyweight.'],
@@ -1151,9 +1173,10 @@ const A = {
     const nxt = w.exercises[ei + 1];
     if (e.ss) items.push({ label: 'Remove from superset', run: () => { const g = e.ss; delete e.ss; const left = w.exercises.filter(y => y.ss === g); if (left.length < 2) left.forEach(y => delete y.ss); save(); render(); } });
     else if (nxt) items.push({ label: `Superset with ${ex(nxt.exId).name}`, run: () => { const g = nxt.ss || uid(); e.ss = g; nxt.ss = g; save(); render(); } });
-    items.push({ label: x.note ? 'Edit note' : 'Add note', run: () => openNote(x.id) });
+    items.push({ label: e.dn ? 'Edit note for today' : 'Note for today', run: async () => { const n = await inputSheet('Note for today', e.dn || '', 'e.g. Left knee felt off'); if (n !== null) { e.dn = n.trim(); save(); render(); } } });
+    items.push({ label: x.note ? 'Edit machine settings' : 'Machine settings', run: () => openNote(x.id) });
     items.push({ label: 'View history and graphs', run: () => push({ v: 'exercise', id: x.id }) });
-    if (!isCardio(x)) for (const t of ['RPE', 'RIR', 'off'].filter(t => t !== e.et)) items.push({ label: t === 'off' ? 'Hide effort column' : `Use ${t}`, run: () => { e.et = t; save(); render(); } });
+    if (!isCardio(x)) for (const t of ['RPE', 'RIR', 'off'].filter(t => t !== e.et)) items.push({ label: t === 'off' ? 'Hide effort column' : `Use ${t}`, run: () => { e.et = t; x.et = t; save(); render(); toast(`${x.name} will use ${t === 'off' ? 'no effort column' : t} from now on`); } });
     items.push({ label: 'Remove exercise', danger: true, run: () => { w.exercises.splice(ei, 1); if (k === 'a') { recomputeRests(w); markActivePRs(); } save(); render(); } });
     const c = await actionSheet(items, { title: x.name });
     if (c >= 0) items[c].run();
@@ -1178,7 +1201,7 @@ const A = {
   newVariation(el) { UI.picker = null; const k = UI.varTarget; UI.afterVar = k ? { ...k } : null; openExEdit(null, { parent: el.dataset.id }); },
   addSet(el) {
     const k = el.dataset.w, e = getW(k).exercises[+el.dataset.ei], prev = e.sets[e.sets.length - 1];
-    if (k === 'a') e.sets.push(prev ? newSet(prev.w || prev.pw, prev.r || prev.pr) : newSet('', S.settings.defReps));
+    if (k === 'a') e.sets.push(prev ? Object.assign(newSet(prev.w || prev.pw, prev.r || prev.pr), prev.pin ? { pin: true } : {}) : newSet('', S.settings.defReps));
     else e.sets.push({ ...newSet(), w: prev ? prev.w : '', r: prev ? prev.r : '', done: !!(prev && num(prev.r) > 0), pw: '', pr: '' });
     save(); render();
   },
@@ -1187,6 +1210,7 @@ const A = {
     const wt = num(s.w) || num(s.pw), cardio = isCardio(ex(e.exId));
     const items = [{ label: s.warm ? 'Mark as working set' : 'Mark as warm-up', run: () => { s.warm = !s.warm; } }];
     if (!cardio && wt > S.settings.bar) items.push({ label: `Plates for ${fmtN(wt)} kg`, run: () => showPlates(wt) });
+    if (!cardio) items.push({ label: s.pin ? 'Remove gym pin' : `Gym pin used (+${fmtN(pinKg(), 3)} kg)`, run: () => { togglePin(s); save(); render(); return 1; } });
     items.push({ label: s.note ? 'Edit comment' : 'Add comment', run: async () => { const n = await inputSheet('Comment', s.note || '', 'e.g. Bar path drifted, felt easy'); if (n !== null) { s.note = n; save(); render(); } return 1; } });
     items.push({ label: 'Attach video to this set', run: () => { UI.vidTarget = { exId: e.exId, workoutId: w.id, setId: s.id, date: w === S.active ? Date.now() : w.start }; const inp = $('#vid-in'); inp.value = ''; inp.click(); return 1; } });
     items.push({ label: 'Delete set', danger: true, run: () => deleteSet(k, +el.dataset.ei, si) });
@@ -1409,8 +1433,8 @@ Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACT
 
 function openNote(id) {
   const x = ex(id);
-  sheet(`<div class="sh-hd"><button class="link" data-a="closeSheet">Cancel</button><h3>Note</h3><button class="link strong" data-a="saveNote" data-id="${id}">Save</button></div>
-    <div class="sh-body"><p class="muted hint">Shown every time you log ${esc(x.name)}. Good for seat height, grip or cues.</p>
+  sheet(`<div class="sh-hd"><button class="link" data-a="closeSheet">Cancel</button><h3>Machine settings</h3><button class="link strong" data-a="saveNote" data-id="${id}">Save</button></div>
+    <div class="sh-body"><p class="muted hint">Shown every time you log ${esc(x.name)}: seat height, pad positions, grip, cues.</p>
     <textarea class="notes" id="note-in" placeholder="Seat 4, handles in position 2…">${esc(x.note || '')}</textarea></div>`);
   setTimeout(() => $('#note-in')?.focus(), 400);
 }
@@ -1594,7 +1618,7 @@ document.addEventListener('input', e => {
   else if (p[0] === 'pi') { const it = S.programs.find(x => x.id === p[1]).items[+p[2]]; it[p[3]] = p[3] === 'sets' ? (parseInt(v) || '') : v; }
   else if (p[0] === 'wk') S.workouts.find(x => x.id === p[1]).name = v;
   else if (p[0] === 'secname') S.sections.find(x => x.id === p[1]).name = v;
-  else if (p[0] === 'pref') S.settings[p[1]] = p[1] === 'bar' ? (num(v) || 20) : v.replace(/[^\d]/g, '');
+  else if (p[0] === 'pref') S.settings[p[1]] = p[1] === 'bar' ? (num(v) || 20) : p[1] === 'pin' ? (num(v) || .897) : v.replace(/[^\d]/g, '');
   else if (b === 'edit.name') { UI.edit.name = v; $('#ex-err').textContent = ''; return; }
   else if (b === 'edit.note') { UI.edit.note = v; return; }
   else if (b === 'libQ') { UI.libQ = v; $('#lib-list').innerHTML = libList(); return; }

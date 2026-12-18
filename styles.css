@@ -547,3 +547,7 @@ button.rank-hero { width: 100%; text-align: left; }
 .rpe-tips .row-s { white-space: normal; }
 
 .ana-card.warn { border: 1px solid color-mix(in srgb, #ff9f0a 45%, transparent); margin-bottom: 10px; }
+
+/* ---------- feedback round (3.5) ---------- */
+.ex-dnote { margin: 8px 2px 0; padding: 8px 10px; border-radius: 10px; background: var(--fill, rgba(127,127,127,.12)); font-size: 14px; line-height: 1.35; }
+.pin-tag { font-size: 12px; color: var(--sub); }

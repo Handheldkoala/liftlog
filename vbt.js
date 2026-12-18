@@ -5,7 +5,7 @@
 
 const PLATE_M = .45;                                     // standard 20/25 kg plate diameter
 // Typical speed of a true 1RM ("minimal velocity threshold") and how much faster each rep in reserve moves.
-const VBT = { squat: { mvt: .30, k: .05 }, bench: { mvt: .17, k: .035 }, deadlift: { mvt: .15, k: .045 }, other: { mvt: .25, k: .05 } };
+const VBT = { squat: { mvt: .30, k: .055 }, bench: { mvt: .17, k: .05 }, deadlift: { mvt: .15, k: .055 }, other: { mvt: .25, k: .055 } };
 function liftKind(exId) {
   const n = mainOf(ex(exId)).name.toLowerCase();
   if (/squat|leg press|lunge/.test(n)) return 'squat';
@@ -99,11 +99,13 @@ function estimateRir(exId, reps) {
   if (cal) { rir = cal.a + cal.b * last; how = `calibrated with ${cal.n} of your sets`; }
   else {
     let k = P.k;
-    if (reps.length >= 3) { const loss = (reps[0].mcv - last) / (reps.length - 1); if (loss > .005) k = (k + loss) / 2; }
+    if (reps.length >= 3) { const loss = (reps[0].mcv - last) / (reps.length - 1); if (loss > .005) k = Math.min(P.k * 1.5, (2 * k + loss) / 3); }
     rir = (last - P.mvt) / k; how = kind === 'other' ? 'general estimate' : `typical ${kind} speeds`;
   }
+  // Without calibration people's true-max speed varies a lot, so only call a set a max when the bar truly stalled.
+  if (!cal && rir < 1 && last > P.mvt * .9) rir = 1;
   rir = Math.max(0, Math.min(8, rir));
-  return { rir: Math.round(rir * 2) / 2, how, last, kind };
+  return { rir: Math.round(rir * 2) / 2, how, last, kind, range: !cal };
 }
 
 /* ---------- screen ---------- */
@@ -250,7 +252,11 @@ function showResult(r) {
   const romWarn = rom < lo || rom > hi;
   const f = setOfVideo(AN.v), est = r.est, maxV = Math.max(...r.reps.map(x => x.peak), .1);
   const logged = f && isFinite(rpeOf({ e: f.s.e, et: f.e.et }));
-  $('#vbt-ui').innerHTML = `${est ? `<div class="card ana-card"><p class="ana-t">${I.target} About ${fmtN(est.rir)} rep${est.rir === 1 ? '' : 's'} in reserve${est.rir <= 4 ? ` · RPE ${fmtN(10 - est.rir)}` : ''}</p>
+  const eLo = est ? Math.max(0, est.rir - 1) : 0, eHi = est ? est.rir + 1 : 0;
+  const head = !est ? '' : est.range ? `Roughly ${fmtN(eLo)}–${fmtN(eHi)} reps in reserve${est.rir <= 4 ? ` · RPE ${fmtN(Math.max(5, 10 - eHi))}–${fmtN(10 - eLo)}` : ''}`
+    : `About ${fmtN(est.rir)} rep${est.rir === 1 ? '' : 's'} in reserve${est.rir <= 4 ? ` · RPE ${fmtN(10 - est.rir)}` : ''}`;
+  const nCal = (S.settings.vbt?.[mainOf(ex(AN.v.exId)).id] || []).length;
+  $('#vbt-ui').innerHTML = `${est ? `<div class="card ana-card"><p class="ana-t">${I.target} ${head}</p>
       <p class="ana-s">Last rep moved at ${fmtN(est.last, 2)} m/s (${est.how}). ${r.mode === 'angle' && (r.angle || r.rot) ? `Filmed ${r.angle ? `at about ${r.angle}°` : 'tilted'}, so speeds are roughly ±10%.` : ''} Treat it as a rough guide.</p></div>` : ''}
     <div class="stats three"><div class="stat"><div class="k">Reps</div><div class="v">${r.reps.length}</div></div>
       <div class="stat"><div class="k">Best rep</div><div class="v">${fmtN(Math.max(...r.reps.map(x => x.mcv)), 2)}</div><div class="d">m/s average</div></div>
@@ -259,6 +265,9 @@ function showResult(r) {
     <div class="card list">${r.reps.map((x, i) => `<div class="mbar static"><span>Rep ${i + 1}</span><span class="bar"><i style="width:${(x.mcv / maxV * 100).toFixed(0)}%"></i></span><b>${fmtN(x.mcv, 2)}</b></div>`).join('')}</div>
     <p class="muted hint">Average upward speed per rep, in m/s. The bar travelled about ${Math.round(rom * 100)} cm per rep. Speed dropping a lot from the first rep to the last means you were close to failure.${r.calibrated || logged ? ' Your logged RPE on this set was saved to calibrate future estimates.' : ''}</p>
     ${f && !logged && est && est.rir <= 4 ? `<button class="big-btn" data-a="vbtUse">Log RPE ${fmtN(10 - est.rir)} on this set</button>` : ''}
+    ${est && !f && !r.felt ? `<div class="card ana-card"><p class="ana-t">How hard did it feel?</p><p class="ana-s">Tell it once in a while and the estimate learns your speeds${nCal < 3 ? ` (${nCal} of 3 sets so far)` : ''}.</p>
+      <div class="chip-row wrap">${['6', '7', '8', '8.5', '9', '9.5', '10'].map(v => `<button class="chip" data-a="vbtFelt" data-v="${v}">RPE ${v}</button>`).join('')}</div></div>` : ''}
+    ${r.felt ? `<p class="muted hint">You rated it RPE ${r.felt}. Saved to calibrate future estimates.</p>` : ''}
     <button class="big-btn ghost" data-a="vbtAgain">Track again</button>`;
 }
 // Narrower than tall: the phone was turned to the side. Wider than tall: it was tilted up or down.
@@ -271,6 +280,13 @@ function rotTxt() { const r = AN.rot; return Math.abs(r) < .5 ? '· level' : `·
 const VBT_ACTIONS = {
   vbtMode(el) { AN.mode = el.dataset.v; S.settings.vbtMode = AN.mode; save(); if (AN.mode === 'side') AN.wr = 1; else if (AN.wr === 1) AN.wr = .7; drawFrame(); pickUI(); },
   vbtOpen(el) { openAnalyzer(el.dataset.id); },
+  vbtFelt(el) {
+    const r = AN?.v.analysis; if (!r?.est) return;
+    const id = mainOf(ex(AN.v.exId)).id, rpe = +el.dataset.v;
+    S.settings.vbt = S.settings.vbt || {};
+    (S.settings.vbt[id] = S.settings.vbt[id] || []).push({ vid: (AN.v.tmp ? 'q' : AN.v.id) + r.at, v: Math.round(r.est.last * 1000) / 1000, rir: 10 - rpe });
+    r.felt = rpe; r.est = estimateRir(AN.v.exId, r.reps); save(); haptic(); showResult(r);
+  },
   vbtLift(el) { UI.vbtLift = el.dataset.v; for (const b of el.parentElement.children) { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); } },
   vbtPick() {
     const M = sbdMains(), k = M[UI.vbtLift] ? UI.vbtLift : ['s', 'b', 'd'].find(x => M[x]); if (!k) return;
