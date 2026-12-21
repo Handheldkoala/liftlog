@@ -108,9 +108,9 @@ function effortText(s, et) {
 }
 function setLabel(s, et, cardio) {
   const w = num(s.w);
-  if (cardio === 'hold') return (w > 0 ? fmtN(w) + ' kg · ' : '') + fmtSecs(s.r) + (et !== undefined ? effortText(s, et) : '');
+  if (cardio === 'hold') return (w > 0 ? fmtN(w, 2) + ' kg · ' : '') + fmtSecs(s.r) + (et !== undefined ? effortText(s, et) : '');
   if (cardio) return `${num(s.r) || 0} min${w > 0 ? ' · ' + fmtN(w, 2) + ' km' : ''}`;
-  return (w > 0 ? fmtN(w) + ' × ' : '') + (num(s.r) || 0) + (et !== undefined ? effortText(s, et) : '');
+  return (w > 0 ? fmtN(w, 2) + ' × ' : '') + (num(s.r) || 0) + (et !== undefined ? effortText(s, et) : '');
 }
 
 /* ---------- workouts ---------- */
@@ -130,6 +130,14 @@ function placeholders(exId, n, reps, programId = S.active?.programId) {
     return ['', reps || S.settings.defReps || '', false];
   });
 }
+// After swapping the exercise: new suggestions for the sets still to do, and a warm-up ramp that fits.
+function resuggest(e) {
+  const ramp = e.sets.some(s => s.warm && !s.done);
+  e.sets = e.sets.filter(s => !s.warm || s.done);
+  const work = e.sets.filter(s => !s.warm), ph = placeholders(e.exId, work.length, '');
+  work.forEach((s, i) => { if (s.done) return; s.pw = String(ph[i][0] ?? ''); s.pr = String(ph[i][1] ?? ''); if (s.w === '') { if (ph[i][2]) s.pin = true; else delete s.pin; } });
+  if (ramp && !noReps(ex(e.exId)) && num(work[0]?.w || work[0]?.pw) > 0) addWarmups(e);
+}
 // RPE / RIR / off is remembered per exercise once you pick it.
 const etFor = x => isCardio(x) ? 'off' : (x.et || S.settings.effort);
 function makeEntry(exId, n, reps, programId) {
@@ -147,6 +155,7 @@ function recomputeRests(w) {
   for (const e of w.exercises) for (const s of e.sets) if (s.done && s.doneAt) done.push({ s, e });
   done.sort((a, b) => a.s.doneAt - b.s.doneAt);
   done.forEach((d, i) => { d.s.restAfter = i < done.length - 1 ? Math.round((done[i + 1].s.doneAt - d.s.doneAt) / 1000) : null; });
+  if (w !== S.active) return;   // the rest bar is only for the workout in progress
   const last = done[done.length - 1];
   w.lastDoneAt = last ? last.s.doneAt : null;
   w.lastLabel = last ? `${ex(last.e.exId).name} · ${setLabel(last.s, undefined, labelKind(ex(last.e.exId)))}` : '';
@@ -351,7 +360,7 @@ function addWarmups(e) {
   for (const [p, r] of [[.4, 5], [.6, 3], [.8, 2]]) { const w = r25(top * p); if (w > bar && w < top && !out.some(o => o[0] === w)) out.push([w, r]); }
   e.sets = e.sets.filter(s => !(s.warm && !s.done)).concat();
   e.sets.unshift(...out.map(([w, r]) => Object.assign(newSet(), { w: String(w), r: String(r), warm: true })));
-  save(); render(); toast(`${out.length} warm-up sets added`);
+  save(); render(); toast(out.length ? `${out.length} warm-up set${out.length > 1 ? 's' : ''} added` : 'Too light to need a warm-up ramp');
 }
 function setRow(e, s, k, ei, si, label, cols, hasE, live, cardio) {
   const w = getW(k);
@@ -408,7 +417,7 @@ function workoutRow(w) {
 function histList() {
   const q = UI.histQ.trim().toLowerCase();
   const hasProg = w => w.programId && S.programs.some(p => p.id === w.programId);
-  let list = S.workouts.filter(w => (!q || w.name.toLowerCase().includes(q) || w.exercises.some(e => ex(e.exId).name.toLowerCase().includes(q)))
+  let list = S.workouts.filter(w => (!q || nameHas(w.name, q) || w.exercises.some(e => nameHas(ex(e.exId).name, q)))
     && (UI.histProg === 'all' || (UI.histProg === 'none' ? !hasProg(w) : w.programId === UI.histProg)));
   const by = { new: (a, b) => b.start - a.start, old: (a, b) => a.start - b.start, long: (a, b) => (b.end - b.start) - (a.end - a.start), vol: (a, b) => wVolume(b) - wVolume(a) };
   list.sort(by[UI.histSort]);
@@ -474,13 +483,16 @@ function finishEditing(id) {
 }
 
 /* ---------- Library ---------- */
-function useCounts() { const c = {}; for (const w of S.workouts) for (const e of w.exercises) c[e.exId] = (c[e.exId] || 0) + 1; return c; }
+const useCounts = () => Object.fromEntries(Object.entries(useStats()).map(([id, u]) => [id, u.n]));
+// Search that doesn't care about hyphens: "close grip" finds Close-Grip.
+const plain = s => s.toLowerCase().replace(/[-\s]+/g, ' ').trim();
+const nameHas = (name, q) => plain(name).includes(plain(q));
 const sessionsText = n => n ? `${n} session${n > 1 ? 's' : ''}` : '';
 function libList() {
   const q = UI.libQ.trim().toLowerCase(), counts = useCounts(), sp = sparkData(), graph = x => spark(sp[x.id]);
   const live = S.exercises.filter(x => !x.archived && !packOff(x));
   if (q || UI.libSort === 'used') {
-    let list = live.filter(x => x.name.toLowerCase().includes(q));
+    let list = live.filter(x => nameHas(x.name, q));
     if (!list.length) return `<div class="empty">No exercise called “${esc(UI.libQ)}”.<button class="link" data-a="newExLib">Create it</button></div>`;
     if (UI.libSort === 'used') {
       list.sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0) || a.name.localeCompare(b.name));
@@ -576,11 +588,11 @@ function vExercise(id) {
     ${seg('exRange', RANGES.map(r => [r[0], r[1]]), UI.exRange)}
     ${isHold(x) ? `<div class="stats">
       <div class="stat"><div class="k">Longest hold</div><div class="v">${all.length ? fmtSecs(maxOf(all, s => num(s.r) || 0)) : '–'}</div></div>
-      <div class="stat"><div class="k">Heaviest</div><div class="v">${heavy ? fmtN(heavy) + ' kg' : '–'}</div></div>
+      <div class="stat"><div class="k">Heaviest</div><div class="v">${heavy ? fmtN(heavy, 2) + ' kg' : '–'}</div></div>
       <div class="stat"><div class="k">Sessions</div><div class="v">${sess.length}</div></div>
       <div class="stat"><div class="k">Total time</div><div class="v">${fmtSecs(all.reduce((a, s) => a + (num(s.r) || 0), 0))}</div></div></div>` : cardio ? '' : `<div class="stats">
       <div class="stat"><div class="k">Best est. 1RM</div><div class="v">${best ? fmtN(best) + ' kg' : '–'}</div></div>
-      <div class="stat"><div class="k">Heaviest</div><div class="v">${heavy ? fmtN(heavy) + ' kg' : '–'}</div></div>
+      <div class="stat"><div class="k">Heaviest</div><div class="v">${heavy ? fmtN(heavy, 2) + ' kg' : '–'}</div></div>
       <div class="stat"><div class="k">Sessions</div><div class="v">${sess.length}</div></div>
       <div class="stat"><div class="k">Total volume</div><div class="v">${fmtVol(vol)}</div></div></div>`}
     ${x.note ? `<div class="card ex-note-card">${I.note}<span>${esc(x.note)}</span></div>` : ''}
@@ -959,7 +971,7 @@ function renderPicker() {
   const live = S.exercises.filter(x => !x.archived && !packOff(x));
   let html;
   if (q) {
-    const list = live.filter(x => x.name.toLowerCase().includes(q));
+    const list = live.filter(x => nameHas(x.name, q));
     html = list.length ? `<div class="card list">${list.map(x => exRow(x, { a: 'pickerToggle', trail: mark(x.id), meta: isMain(x) ? '' : 'Variation of ' + esc(mainOf(x).name) })).join('')}</div>` : `<div class="empty">No exercise called “${esc(P.q)}”.</div>`;
   } else html = S.sections.map(s => {
     const rows = live.filter(x => x.sec === s.id && isMain(x)).sort((a, b) => s.id === 's-sbd' ? 0 : a.name.localeCompare(b.name)).map(x => {
@@ -1058,10 +1070,11 @@ async function exportData() {
   const name = `liftlog-backup-${isoDay(Date.now())}.json`;
   const file = new File([JSON.stringify({ app: 'liftlog', exported: Date.now(), state: S })], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: 'Lift Log backup' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ files: [file], title: 'Lift Log backup' }); return true; } catch (e) { if (e.name === 'AbortError') return false; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return true;
 }
 function whatsNew() {
   sheet(`<div class="sh-hd"><span></span><h3>What's new</h3><button class="link strong" data-a="closeSheet">Done</button></div>
@@ -1214,7 +1227,7 @@ const A = {
     const fam = !isMain(x) || kidsOf(x.id).length > 0;
     const items = [];
     if (fam) items.push({ label: 'Switch variation', run: () => A.switchVar(el) });
-    items.push({ label: 'Swap exercise', run: () => openPicker(ids => { if (!ids.length) return; e.exId = ids[0]; if (k === 'a') { const ph = placeholders(ids[0], e.sets.length, ''); e.sets.forEach((s, i) => { if (!s.done) { s.pw = ph[i][0]; s.pr = ph[i][1]; } }); markActivePRs(); } save(); render(); }, 'Swap for') });
+    items.push({ label: 'Swap exercise', run: () => openPicker(ids => { if (!ids.length) return; e.exId = ids[0]; if (k === 'a') { resuggest(e); markActivePRs(); } save(); render(); }, 'Swap for') });
     if (k === 'a' && !noReps(x)) items.push({ label: 'Add warm-up sets', run: () => addWarmups(e) });
     const nxt = w.exercises[ei + 1];
     if (e.ss) items.push({ label: 'Remove from superset', run: () => { const g = e.ss; delete e.ss; const left = w.exercises.filter(y => y.ss === g); if (left.length < 2) left.forEach(y => delete y.ss); save(); render(); } });
@@ -1239,7 +1252,7 @@ const A = {
     const { k, ei } = UI.varTarget, e = getW(k).exercises[ei], id = el.dataset.id;
     if (id !== e.exId) {
       e.exId = id;
-      if (k === 'a') { const ph = placeholders(id, e.sets.length, ''); e.sets.forEach((s, i) => { if (!s.done) { s.pw = ph[i][0]; s.pr = ph[i][1]; } }); markActivePRs(); }
+      if (k === 'a') { resuggest(e); markActivePRs(); }
       save();
     }
     closeSheet(); render();
@@ -1268,6 +1281,7 @@ const A = {
   toggleSet(el) {
     const w = S.active, e = w.exercises[+el.dataset.ei], s = e.sets[+el.dataset.si];
     if (!s.done) {
+      if (curHold()?.sid === s.id) stopHold(s);
       if (s.w === '' && s.pw !== '') s.w = s.pw;
       if (s.r === '' && /^\d+([.,]\d+)?$/.test(s.pr)) s.r = s.pr;
       if (!(num(s.r) > 0)) { toast(isCardio(ex(e.exId)) ? 'Enter minutes first' : isHold(ex(e.exId)) ? 'Enter the time first' : 'Enter reps first'); $(`[data-bind="set:a:${el.dataset.ei}:${el.dataset.si}:r"]`)?.focus(); return; }
@@ -1294,7 +1308,7 @@ const A = {
   },
   async confirmFinish() {
     const w = S.active, name = ($('#finish-name')?.value || '').trim();
-    closeSheet(true);
+    closeSheet(true); delete w.hold;
     for (const e of w.exercises) {
       for (const s of e.sets) if (!s.done && num(s.r) > 0) { s.done = true; if (s.w === '') s.w = s.pw; }
       e.sets = e.sets.filter(s => s.done && num(s.r) > 0);
@@ -1366,7 +1380,8 @@ const A = {
   saveEx() {
     const E = UI.edit, name = E.name.trim();
     if (!name) { $('#ex-err').textContent = 'Give the exercise a name'; return; }
-    if (S.exercises.some(x => !x.archived && x.id !== E.id && x.name.toLowerCase() === name.toLowerCase())) { $('#ex-err').textContent = 'You already have an exercise with that name'; return; }
+    const same = E.id && ex(E.id).name.toLowerCase() === name.toLowerCase();   // an unchanged name is fine, even on a duplicate
+    if (!same && S.exercises.some(x => !x.archived && x.id !== E.id && x.name.toLowerCase() === name.toLowerCase())) { $('#ex-err').textContent = 'You already have an exercise with that name'; return; }
     const parent = E.parent && E.parent !== E.id ? E.parent : '';
     const sec = parent ? ex(parent).sec : E.sec;
     let id = E.id;
@@ -1498,7 +1513,7 @@ function showPlates(total) {
 function deleteSet(k, ei, si) {
   const w = getW(k), e = w.exercises[ei]; if (!e) return;
   const [removed] = e.sets.splice(si, 1);
-  const after = () => { if (k === 'a') { recomputeRests(w); markActivePRs(); } else recomputeAllPRs(); save(); render(); };
+  const after = () => { if (k === 'a') { recomputeRests(w); markActivePRs(); } else { recomputeRests(w); recomputeAllPRs(); } save(); render(); };
   after();
   toast('Set deleted', () => { e.sets.splice(si, 0, removed); after(); });
 }

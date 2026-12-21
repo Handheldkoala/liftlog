@@ -15,9 +15,16 @@ function holdPages(sess) {
     { key: 'dur', label: 'Total time', unit: 's', note: 'All working sets', pts: seriesOf(sess, ws => ws.reduce((a, s) => a + (num(s.r) || 0), 0)) }];
 }
 // Stopwatch on the next set that isn't done yet.
+// It lives in the workout, so it survives a reload and can't outlive its set.
+function curHold() {
+  const h = S.active?.hold;
+  return h && S.active.exercises.some(e => e.sets.some(s => s.id === h.sid && !s.done)) ? h : null;
+}
+function stopHold(s) { s.r = String(Math.max(1, Math.round((Date.now() - S.active.hold.t) / 1000))); delete S.active.hold; }
 function holdTimer(e, s, ei, si) {
-  if (UI.hold?.sid === s.id) return `<button class="hold-btn on" data-a="holdStop" data-ei="${ei}" data-si="${si}">${I.timer}<span data-since="${UI.hold.t}">0:00</span>&nbsp;· Stop</button>`;
-  if (UI.hold || e.sets.find(y => !y.done) !== s) return '';
+  const h = curHold();
+  if (h?.sid === s.id) return `<button class="hold-btn on" data-a="holdStop" data-ei="${ei}" data-si="${si}">${I.timer}<span data-since="${h.t}">0:00</span>&nbsp;· Stop</button>`;
+  if (h || e.sets.find(y => !y.done) !== s) return '';
   return `<button class="hold-btn" data-a="holdStart" data-ei="${ei}" data-si="${si}">${I.timer}Start stopwatch</button>`;
 }
 
@@ -48,6 +55,14 @@ function aliasOf(id) {
 }
 // Point everything at the kept exercise. Also run after a sync, since another device may still use the old one.
 function applyAliases() {
+  // Two devices merged the same pair in opposite directions: bring one copy back, the same one on every device.
+  for (const x of S.exercises) {
+    const ring = []; let y = x;
+    while (y?.into && !ring.includes(y)) { ring.push(y); y = S.exercises.find(e => e.id === y.into); }
+    if (!y?.into) continue;
+    const keep = ring.slice(ring.indexOf(y)).sort((a, b) => a.id < b.id ? -1 : 1)[0];
+    delete keep.into; keep.archived = false;
+  }
   if (!S.exercises.some(x => x.into)) return false;
   let hit = false;
   const fix = (o, k) => { const n = aliasOf(o[k]); if (n !== o[k]) { o[k] = n; hit = true; } };
@@ -80,9 +95,9 @@ function mergeExercises(remote, local) {
 }
 // Two devices can each have made the same exercise with its own id. Fold them together instead of listing both.
 function foldNewTwins(remote, localIds) {
-  const rIds = new Set((remote || []).map(x => x.id));
+  const rIds = new Set((remote || []).map(x => x.id)), fam = x => x.parent ? nameKey(ex(x.parent)) : '';   // same name under another lift is another exercise
   for (const x of S.exercises.filter(y => !y.archived && localIds.has(y.id) && !rIds.has(y.id))) {
-    const twin = S.exercises.find(y => !y.archived && rIds.has(y.id) && !localIds.has(y.id) && nameKey(y) === nameKey(x));
+    const twin = S.exercises.find(y => !y.archived && rIds.has(y.id) && !localIds.has(y.id) && nameKey(y) === nameKey(x) && fam(y) === fam(x));
     if (twin) mergeInto(twin.id, [x.id]);
   }
 }
@@ -95,7 +110,7 @@ function dupBody() {
   if (!D.length) return '<div class="empty">No duplicates left.</div>';
   const card = d => `<div class="card list dup"><p class="dup-t">${esc(d.list[0].x.name)}</p>${d.list.map(o => `<button class="row" data-a="dupKeep" data-key="${esc(d.key)}" data-id="${o.x.id}" aria-pressed="${o.x.id === d.keep}">
       <span class="tick ${o.x.id === d.keep ? 'on' : ''}">${I.check}</span><span class="row-main"><span class="row-t">${o.n ? sessionsText(o.n) : 'Never logged'}</span>
-      <span class="row-s">${[o.last ? 'Last ' + fmtDate(o.last, { day: 'numeric', month: 'short', year: 'numeric' }) : '', o.prog ? 'In a program' : '', esc(secOf(o.x)?.name || '')].filter(Boolean).join(' · ')}</span></span>
+      <span class="row-s">${[o.last ? 'Last ' + fmtDate(o.last, { day: 'numeric', month: 'short', year: 'numeric' }) : '', o.prog ? 'In a program' : '', o.x.parent ? 'Variation of ' + esc(ex(o.x.parent).name) : '', esc(secOf(o.x)?.name || '')].filter(Boolean).join(' · ')}</span></span>
       <span class="dup-s">${o.x.id === d.keep ? 'Keep' : o.n ? 'Merge' : 'Remove'}</span></button>`).join('')}
       ${d.simple ? '' : `<button class="add-set" data-a="dupMerge" data-key="${esc(d.key)}">Merge history into the one I keep</button>`}</div>`;
   const hard = D.filter(d => !d.simple);
@@ -110,7 +125,7 @@ async function dupRun(list) {
   if (!UI.dupSafe) {
     const c = await actionSheet([{ label: 'Save a backup first' }, { label: 'Continue without' }], { title: 'Save a backup?', msg: 'Cleaning up changes your history and programs, and can’t be undone.' });
     if (c < 0) { openDups(); return; }
-    if (c === 0) await exportData();
+    if (c === 0 && !await exportData()) { openDups(); toast('No backup saved, nothing changed'); return; }
     UI.dupSafe = true;
     if (c === 0) { openDups(); toast('Tap again to clean up'); return; }
   }
@@ -165,7 +180,7 @@ function calcVal(v) {
   const parts = s.match(/[+-]?\s*(\d+\.?\d*|\.\d+)/g); if (!parts) return '';
   return String(Math.max(0, Math.round(parts.reduce((a, p) => a + parseFloat(p.replace(/\s/g, '')), 0) * 1000) / 1000));
 }
-let calcIn = null;
+let calcIn = null, calcSet = null, calcWas = '';
 const calcBar = document.createElement('div');
 calcBar.id = 'calcbar'; calcBar.setAttribute('role', 'toolbar'); calcBar.setAttribute('aria-label', 'Add to the weight');
 calcBar.innerHTML = `<div class="cb-out" aria-live="polite"></div><div class="cb-keys">${[['-', '−'], ['+', '+'], ['+1.25', '+1.25'], ['+2.5', '+2.5'], ['+5', '+5']].map(([k, l]) => `<button type="button" data-k="${k}">${l}</button>`).join('')}<button type="button" class="cb-done" data-k="done">Done</button></div>`;
@@ -178,13 +193,24 @@ function showCalc() {
   const v = calcIn.value, sum = /[+\-−]/.test(v);
   $('.cb-out', calcBar).textContent = sum ? `${v.replace(/-/g, '−').replace(/([+−])/g, ' $1 ')} = ${calcVal(v) || 0} kg` : '';
 }
+// The set's weight includes the gym pin, so a newly typed weight gets it added, unless the pin is already in the number.
+function commitCalc() {
+  let v = calcVal(calcIn.value);
+  if (calcSet.pin && num(v) > 0 && v !== calcWas) {
+    const p = pinKg(), q = (num(v) - p) * 4;
+    if (Math.abs(q - Math.round(q)) > .01) { v = String(Math.round((num(v) + p) * 1000) / 1000); calcSet.w = v; save(); }
+  }
+  calcIn.value = calcWas = v;
+}
+// Ticking or finishing can happen while the field still has focus.
+document.addEventListener('click', e => { if (calcIn?.isConnected && e.target !== calcIn && !calcBar.contains(e.target)) commitCalc(); }, true);
 document.addEventListener('focusin', e => {
   if (!e.target.matches('.set-row input[data-bind$=":w"]') || !e.target.getAttribute('aria-label').startsWith('Weight')) return;
-  calcIn = e.target; placeCalc(); showCalc(); calcBar.classList.add('on');
+  calcIn = e.target; calcWas = calcIn.value; const p = calcIn.dataset.bind.split(':'); calcSet = getW(p[1]).exercises[+p[2]].sets[+p[3]]; placeCalc(); showCalc(); calcBar.classList.add('on');
 });
 document.addEventListener('focusout', e => {
   if (e.target !== calcIn) return;
-  calcIn.value = calcVal(calcIn.value); calcIn = null; calcBar.classList.remove('on');
+  commitCalc(); calcIn = null; calcBar.classList.remove('on');
 });
 document.addEventListener('input', e => { if (e.target === calcIn) showCalc(); });
 window.visualViewport?.addEventListener('resize', placeCalc);
@@ -209,10 +235,11 @@ setInterval(dropCalc, 1000);
 /* ---------- actions ---------- */
 function removeEx(k, ei) {
   const w = getW(k), [gone] = w.exercises.splice(ei, 1); if (!gone) return;
-  const after = () => { if (k === 'a') { recomputeRests(w); markActivePRs(); } else recomputeAllPRs(); save(); render(); };
-  if (gone.sets.some(s => s.id === UI.hold?.sid)) UI.hold = null;
+  const after = () => { if (k === 'a') { recomputeRests(w); markActivePRs(); } else { recomputeRests(w); recomputeAllPRs(); } save(); render(); };
+  const left = gone.ss ? w.exercises.filter(y => y.ss === gone.ss) : [], alone = left.length === 1 ? left[0] : null;
+  if (alone) delete alone.ss;
   after();
-  toast(`${ex(gone.exId).name} removed from this workout`, () => { w.exercises.splice(ei, 0, gone); after(); });
+  toast(`${ex(gone.exId).name} removed from this workout`, () => { w.exercises.splice(ei, 0, gone); if (alone) alone.ss = gone.ss; after(); });
 }
 const EXTRA_ACTIONS = {
   openDups, chartTap,
@@ -222,6 +249,6 @@ const EXTRA_ACTIONS = {
   dupMerge(el) { dupRun(findDups().filter(d => d.key === el.dataset.key)); },
   libSec(el) { const id = el.dataset.id; libSecs.has(id) ? libSecs.delete(id) : libSecs.add(id); keepLibSecs(); $('#lib-list').innerHTML = libList(); },
   libAll() { const any = S.sections.some(s => libSecs.has(s.id)); if (any) libSecs.clear(); else for (const s of S.sections) libSecs.add(s.id); keepLibSecs(); $('#lib-list').innerHTML = libList(); },
-  holdStart(el) { UI.hold = { sid: S.active.exercises[+el.dataset.ei].sets[+el.dataset.si].id, t: Date.now() }; haptic(); render(); },
-  holdStop(el) { const s = S.active.exercises[+el.dataset.ei].sets[+el.dataset.si]; s.r = String(Math.max(1, Math.round((Date.now() - UI.hold.t) / 1000))); UI.hold = null; haptic(); markActivePRs(); save(); render(); },
+  holdStart(el) { S.active.hold = { sid: S.active.exercises[+el.dataset.ei].sets[+el.dataset.si].id, t: Date.now() }; haptic(); save(true); render(); },
+  holdStop(el) { const s = S.active.exercises[+el.dataset.ei].sets[+el.dataset.si]; stopHold(s); haptic(); markActivePRs(); save(); render(); },
 };

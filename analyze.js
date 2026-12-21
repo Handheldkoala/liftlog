@@ -25,7 +25,9 @@ const ZONE_OP = [0, .28, .52, .8, 1];
 function sbdMains() {
   const mains = S.exercises.filter(x => !x.archived && !x.parent && !noReps(x));
   const find = re => mains.find(x => x.sec === 's-sbd' && re.test(x.name)) || mains.find(x => re.test(x.name));
-  return { s: find(/^(back )?squat$/i) || find(/squat/i), b: find(/^bench( press)?$/i) || find(/bench/i), d: find(/^(conventional )?deadlift$/i) || find(/deadlift/i) };
+  // The built-in lifts are known by id, so renaming one doesn't change your total.
+  const own = id => { const k = aliasOf(id); return mains.find(x => x.id === k); };
+  return { s: own('d-squat') || find(/^(back )?squat$/i) || find(/squat/i), b: own('d-bench-press') || find(/^bench( press)?$/i) || find(/bench/i), d: own('d-deadlift') || find(/^(conventional )?deadlift$/i) || find(/deadlift/i) };
 }
 // Best estimated 1RM from sets of 10 reps or fewer (more reps estimate poorly).
 function bestRecent(exId, days = 183) {
