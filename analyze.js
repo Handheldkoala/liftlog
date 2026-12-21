@@ -3,9 +3,9 @@
 
 const ANA_VIEWS = [['progress', 'Progress'], ['analyzer', 'Analyzer'], ['ranks', 'Ranks']];
 function vAnalyze() {
-  const v = UI.anaView;
+  const one = beta('analyze'), v = one && UI.anaView === 'analyzer' ? 'progress' : UI.anaView;
   const body = v === 'ranks' ? ranksPane() : v === 'analyzer' ? analyzerPane() : progressPane();
-  return header('Analyze') + `<div class="pad">${seg('anaView', ANA_VIEWS, v, 'top')}${body}</div>`;
+  return header('Analyze') + `<div class="pad">${seg('anaView', one ? ANA_VIEWS.filter(a => a[0] !== 'analyzer') : ANA_VIEWS, v, 'top')}${body}</div>`;
 }
 
 /* ---------- effort ---------- */
@@ -148,6 +148,14 @@ function vbtCard() {
 }
 function analyzerPane() {
   if (S.workouts.length < 3) return vbtCard() + `<div class="empty">Log a few more workouts and the analyzer can also spot trends, fatigue and what to lift next time.</div>`;
+  const p = analyzerParts();
+  return `${p.dir}${p.recov}${p.next}
+    ${p.bal ? `<div class="sec-hd"><h2>Big three</h2></div>${p.bal}` : ''}
+    <div class="sec-hd"><h2>Consistency</h2></div>${p.cons}
+    <div class="sec-hd"><h2>Last 30 days</h2></div>${p.effort}
+    <div class="sec-hd"><h2>Video</h2></div>${vbtCard()}`;
+}
+function analyzerParts() {
   const now = Date.now(), recent = S.workouts.filter(w => w.start >= now - 60 * DAY);
   const counts = {}; for (const w of recent) for (const e of w.exercises) if (!noReps(ex(e.exId)) && e.sets.some(working)) counts[e.exId] = (counts[e.exId] || 0) + 1;
   const main = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id]) => liftTrend(id)).filter(Boolean);
@@ -180,21 +188,17 @@ function analyzerPane() {
     if (bs < .6) tips.push('Bench is low compared with your squat — more pressing volume would help.'); else if (bs > .85) tips.push('Squat is low compared with your bench — more leg work would help.');
     if (ds < 1) tips.push('Deadlift is low compared with your squat — pulls and hinges could use attention.'); else if (ds > 1.35) tips.push('Squat lags your deadlift — squat a bit more often.');
     const bw = latestBw(), sex = S.settings.sex || 'm', tot = b.s + b.b + b.d;
-    bal = `<div class="sec-hd"><h2>Big three</h2></div><div class="card ana-card"><p class="ana-t">${I.trophy} Estimated meet total: ${fmtN(Math.round(tot / 2.5) * 2.5)} kg${bw ? ` · ${fmtN(dots(tot, bw, sex), 0)} DOTS` : ''}</p>
+    bal = `<div class="card ana-card"><p class="ana-t">${I.trophy} Estimated meet total: ${fmtN(Math.round(tot / 2.5) * 2.5)} kg${bw ? ` · ${fmtN(dots(tot, bw, sex), 0)} DOTS` : ''}</p>
       <p class="ana-s">Squat ${fmtN(b.s)} · Bench ${fmtN(b.b)} · Deadlift ${fmtN(b.d)} kg (best estimates, last 4 months). Bench is ${fmtN(bs * 100, 0)}% of your squat and deadlift ${fmtN(ds * 100, 0)}% — typical is 60–85% and 100–135%.</p>
       ${tips.length ? `<p class="ana-s strong">${tips.join(' ')}</p>` : '<p class="ana-s strong">Nicely balanced.</p>'}</div>`;
   }
-  return `<div class="card ana-card"><p class="ana-t">${I[dir[0]]} ${dir[1]}</p><p class="ana-s">${dir[2]}</p></div>
-    ${recov}
-    ${nexts ? `<div class="sec-hd"><h2>Next session</h2></div><div class="card list">${nexts}</div><p class="muted hint">From your last top set and its RPE, aimed at RPE 8 for the same reps.</p>` : ''}
-    ${bal}
-    <div class="sec-hd"><h2>Consistency</h2></div>${calendar()}
-    <div class="sec-hd"><h2>Last 30 days</h2></div>
-    <div class="card list">${bars(rr, sets30.length)}</div>
+  return { recov, bal, cons: calendar(),
+    dir: `<div class="card ana-card"><p class="ana-t">${I[dir[0]]} ${dir[1]}</p><p class="ana-s">${dir[2]}</p></div>`,
+    next: `${nexts ? `<div class="sec-hd"><h2>Next session</h2></div><div class="card list">${nexts}</div><p class="muted hint">From your last top set and its RPE, aimed at RPE 8 for the same reps.</p>` : ''}`,
+    effort: `<div class="card list">${bars(rr, sets30.length)}</div>
     <div class="card list">${withE.length ? bars(er, withE.length) : '<p class="muted hint" style="padding:12px 16px;margin:0">Log RPE or RIR on your sets to see how hard you train.</p>'}</div>
     <button class="link block" data-a="rpeGuide">How to rate RPE accurately</button>
-    <div class="sec-hd"><h2>Video</h2></div>${vbtCard()}
-    <p class="muted hint">${sets30.length} working sets${sets30.length ? `, ${fmtN(withE.length / sets30.length * 100, 0)}% with RPE or RIR` : ''}. Most strength comes from sets at RPE 7–9.</p>`;
+    <p class="muted hint">${sets30.length} working sets${sets30.length ? `, ${fmtN(withE.length / sets30.length * 100, 0)}% with RPE or RIR` : ''}. Most strength comes from sets at RPE 7–9.</p>` };
 }
 // Last 16 weeks, one square per day, Monday first.
 function calendar() {

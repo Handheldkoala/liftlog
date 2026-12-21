@@ -184,8 +184,8 @@ function mePane() {
     ${L ? `<button class="card rank-hero" data-a="goRanks">${ring(L.frac, L.i + 1)}<div class="rank-main"><p class="k">Rank</p><p class="rank-name">${L.name}</p><p class="rank-sub">${fmtN(tot, 0)} kg total</p></div></button>` : ''}
     ${best.s || best.b || best.d ? `<div class="stats three">${['s', 'b', 'd'].map(k => `<div class="stat"><div class="k">${LIFT_NAMES[k]}</div><div class="v">${best[k] ? fmtN(best[k], 0) : '–'}</div><div class="d">est. 1RM, kg</div></div>`).join('')}</div>` : ''}
     ${likes.length ? `<div class="card list">${likes.map(l => `<div class="row">${avatar(l.name)}<span class="row-main"><span class="row-t">${esc(l.name)} liked ${esc(l.wname || 'your workout')}</span><span class="row-s">${l.ts?.toMillis ? ago(l.ts.toMillis()) : ''}</span></span><span class="like on">${svgIcon(UI_ICONS.heart, 18)}</span></div>`).join('')}</div>` : ''}
-    <div class="sec-hd"><h2>Recent training</h2></div>${ws.slice(0, 3).map(workoutRow).join('')}` : ''}
-    ${feedbackCard()}`;
+    ${beta('profile') ? '' : `<div class="sec-hd"><h2>Recent training</h2></div>${ws.slice(0, 3).map(workoutRow).join('')}`}` : ''}
+    ${beta('profile') ? '' : feedbackCard()}`;
 }
 const SOCIAL_ACTIONS = {
   async socEnable(el) {

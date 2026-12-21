@@ -79,7 +79,7 @@ function mergeInto(keepId, dropIds) {
   for (const id of dropIds) {
     const d = S.exercises.find(x => x.id === id); if (!d || id === keepId) continue;
     if (d.note && d.note !== keep.note) keep.note = keep.note ? keep.note + '\n' + d.note : d.note;
-    if (!keep.et && d.et) keep.et = d.et;
+    if (!keep.et && d.et) keep.et = d.et;   // RPE or RIR
     if (!keep.parent && d.parent && d.parent !== keepId && !S.exercises.some(x => x.parent === keepId)) keep.parent = d.parent;
     if (!keep.m.p.length && !keep.m.s.length) keep.m = cloneM(d.m);
     const cal = S.settings.vbt;

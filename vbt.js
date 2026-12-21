@@ -223,7 +223,7 @@ async function finishTrack() {
       : rise < 12 ? `The plate only moved ${Math.round(rise)} cm — check the circle sits on the plate and is the right size.` : 'Try starting just before the first rep and tapping the centre of the plate.';
     AN.phase = 'pick'; AN.pts = []; pickUI(); $('#vbt-ui').insertAdjacentHTML('afterbegin', `<div class="card ana-card warn"><p class="ana-t">No reps found</p><p class="ana-s">${why}</p></div>`); return;
   }
-  const est = estimateRir(AN.v.exId, A.reps);
+  const est = withHistory(AN.v, estimateRir(AN.v.exId, A.reps));
   const res = { ...A, est, k: AN.k, sk: AN.sk, at: Date.now(), mode: AN.mode, angle: wr !== 1 ? Math.round(Math.acos(Math.min(wr, 1 / wr)) * 180 / Math.PI) : 0, rot: ro ? AN.rot : 0 };
   AN.v.analysis = res; if (!AN.v.tmp) await DB.putVideo(AN.v).catch(() => {});
   maybeCalibrate(AN.v, res);
@@ -234,6 +234,19 @@ function setOfVideo(v) {
   const w = S.workouts.find(x => x.id === v.workoutId) || (S.active?.id === v.workoutId ? S.active : null); if (!w) return null;
   for (const e of w.exercises) for (const s of e.sets) if (s.id === v.setId) return { w, e, s };
   return null;
+}
+// Speed alone can be far off (wrong circle, fast lifter). When the set's weight is known, your own best says how many reps
+// were possible, so a heavy top set can't come out as an easy one.
+function withHistory(v, est) {
+  const f = est?.range && setOfVideo(v); if (!f) return est;
+  const w = num(f.s.w), r = num(f.s.r); if (!(w > 0 && r > 0)) return est;
+  const from = Date.now() - 183 * DAY;
+  const best = maxOf(S.workouts.filter(y => y.start >= from).flatMap(y => y.exercises.filter(e => e.exId === f.e.exId).flatMap(e => e.sets.filter(s => s.id !== f.s.id && working(s) && num(s.r) <= 10))), s => e1rm(num(s.w) || 0, num(s.r)));
+  if (!(best > 0)) return est;
+  let can = 0; while (can < 25 && e1rm(w, can + 1) <= best) can++;
+  const hist = Math.max(0, Math.min(8, can - r));
+  if (Math.abs(hist - est.rir) < 2) return est;
+  return { ...est, rir: Math.round((est.rir + 3 * hist) / 4 * 2) / 2, how: 'speed compared with your best lifts' };
 }
 function maybeCalibrate(v, res) {
   const f = setOfVideo(v); if (!f || !res.est) return;
@@ -252,19 +265,19 @@ function showResult(r) {
   const romWarn = rom < lo || rom > hi;
   const f = setOfVideo(AN.v), est = r.est, maxV = Math.max(...r.reps.map(x => x.peak), .1);
   const logged = f && isFinite(rpeOf({ e: f.s.e, et: f.e.et }));
-  const eLo = est ? Math.max(0, est.rir - 1) : 0, eHi = est ? est.rir + 1 : 0;
-  const head = !est ? '' : est.range ? `Roughly ${fmtN(eLo)}–${fmtN(eHi)} reps in reserve${est.rir <= 4 ? ` · RPE ${fmtN(Math.max(5, 10 - eHi))}–${fmtN(10 - eLo)}` : ''}`
-    : `About ${fmtN(est.rir)} rep${est.rir === 1 ? '' : 's'} in reserve${est.rir <= 4 ? ` · RPE ${fmtN(10 - est.rir)}` : ''}`;
+  const eLo = est ? Math.max(0, est.rir - 1) : 0, eHi = est ? est.rir + 1 : 0, far = est && est.rir > 4;   // far from failure, speed says little
+  const head = !est ? '' : far ? 'Too fast to judge the effort' : est.range ? `Roughly RPE ${fmtN(Math.max(5, 10 - eHi))}–${fmtN(10 - eLo)} · ${fmtN(eLo)}–${fmtN(eHi)} reps left`
+    : `About RPE ${fmtN(10 - est.rir)} · ${fmtN(est.rir)} rep${est.rir === 1 ? '' : 's'} left`;
   const nCal = (S.settings.vbt?.[mainOf(ex(AN.v.exId)).id] || []).length;
   $('#vbt-ui').innerHTML = `${est ? `<div class="card ana-card"><p class="ana-t">${I.target} ${head}</p>
-      <p class="ana-s">Last rep moved at ${fmtN(est.last, 2)} m/s (${est.how}). ${r.mode === 'angle' && (r.angle || r.rot) ? `Filmed ${r.angle ? `at about ${r.angle}°` : 'tilted'}, so speeds are roughly ±10%.` : ''} Treat it as a rough guide.</p></div>` : ''}
+      <p class="ana-s">Last rep moved at ${fmtN(est.last, 2)} m/s (${est.how}). ${far ? 'That looks like an easy set. If it felt heavy, the circle probably didn’t match the plate, so the speed is off. Track again, or rate the set yourself.' : ''} ${r.mode === 'angle' && (r.angle || r.rot) ? `Filmed ${r.angle ? `at about ${r.angle}°` : 'tilted'}, so speeds are roughly ±10%.` : ''}${far ? '' : ' Treat it as a rough guide.'}</p></div>` : ''}
     <div class="stats three"><div class="stat"><div class="k">Reps</div><div class="v">${r.reps.length}</div></div>
       <div class="stat"><div class="k">Best rep</div><div class="v">${fmtN(Math.max(...r.reps.map(x => x.mcv)), 2)}</div><div class="d">m/s average</div></div>
       <div class="stat"><div class="k">Bar drift</div><div class="v">${fmtN(r.drift, 0)}</div><div class="d">cm sideways${r.mode === 'angle' ? ', corrected' : ''}</div></div></div>
     ${romWarn ? `<div class="card ana-card warn"><p class="ana-t">Check the plate size</p><p class="ana-s">The bar moved ${Math.round(rom * 100)} cm per rep, which is unusual for this lift. Speeds scale with the circle you drew, so tap Track again and match it closely to the plate's outer edge.</p></div>` : ''}
     <div class="card list">${r.reps.map((x, i) => `<div class="mbar static"><span>Rep ${i + 1}</span><span class="bar"><i style="width:${(x.mcv / maxV * 100).toFixed(0)}%"></i></span><b>${fmtN(x.mcv, 2)}</b></div>`).join('')}</div>
     <p class="muted hint">Average upward speed per rep, in m/s. The bar travelled about ${Math.round(rom * 100)} cm per rep. Speed dropping a lot from the first rep to the last means you were close to failure.${r.calibrated || logged ? ' Your logged RPE on this set was saved to calibrate future estimates.' : ''}</p>
-    ${f && !logged && est && est.rir <= 4 ? `<button class="big-btn" data-a="vbtUse">Log RPE ${fmtN(10 - est.rir)} on this set</button>` : ''}
+    ${f && !logged && est && est.rir <= 4 ? `<button class="big-btn" data-a="vbtUse">Log ${f.e.et === 'RIR' ? `${fmtN(est.rir)} RIR` : `RPE ${fmtN(10 - est.rir)}`} on this set</button>` : ''}
     ${est && !f && !r.felt ? `<div class="card ana-card"><p class="ana-t">How hard did it feel?</p><p class="ana-s">Tell it once in a while and the estimate learns your speeds${nCal < 3 ? ` (${nCal} of 3 sets so far)` : ''}.</p>
       <div class="chip-row wrap">${['6', '7', '8', '8.5', '9', '9.5', '10'].map(v => `<button class="chip" data-a="vbtFelt" data-v="${v}">RPE ${v}</button>`).join('')}</div></div>` : ''}
     ${r.felt ? `<p class="muted hint">You rated it RPE ${r.felt}. Saved to calibrate future estimates.</p>` : ''}

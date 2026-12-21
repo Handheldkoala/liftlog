@@ -133,13 +133,12 @@ function placeholders(exId, n, reps, programId = S.active?.programId) {
 // After swapping the exercise: new suggestions for the sets still to do, and a warm-up ramp that fits.
 function resuggest(e) {
   const ramp = e.sets.some(s => s.warm && !s.done);
+  if (!e.sets.some(s => s.e)) e.et = etFor(ex(e.exId));
   e.sets = e.sets.filter(s => !s.warm || s.done);
   const work = e.sets.filter(s => !s.warm), ph = placeholders(e.exId, work.length, '');
   work.forEach((s, i) => { if (s.done) return; s.pw = String(ph[i][0] ?? ''); s.pr = String(ph[i][1] ?? ''); if (s.w === '') { if (ph[i][2]) s.pin = true; else delete s.pin; } });
   if (ramp && !noReps(ex(e.exId)) && num(work[0]?.w || work[0]?.pw) > 0) addWarmups(e);
 }
-// RPE / RIR / off is remembered per exercise once you pick it.
-const etFor = x => isCardio(x) ? 'off' : (x.et || S.settings.effort);
 function makeEntry(exId, n, reps, programId) {
   n = Math.max(1, +n || +S.settings.defSets || 3);
   return { id: uid(), exId, et: etFor(ex(exId)), fold: false, sets: placeholders(exId, n, reps, programId).map(([w, r, pin]) => Object.assign(newSet(w, r), pin ? { pin: true } : {})) };
@@ -349,7 +348,7 @@ function togglePin(s) {
 function setExtras(s) {
   const v = VIDS.filter(x => x.setId === s.id);
   if (!s.note && !v.length && !s.pin) return '';
-  return `<div class="set-x">${s.pin ? `<span class="pin-tag">incl. ${fmtN(pinKg(), 3)} kg gym pin</span>` : ''}${v.map(x => `<button class="set-vid" data-a="playVideo" data-id="${x.id}">${svgIcon(UI_ICONS.play, 12)} ${x.analysis?.est ? `${fmtN(x.analysis.est.last, 2)} m/s · ~${fmtN(x.analysis.est.rir)} RIR` : 'Video'}</button>`).join('')}${s.note ? `<span>${esc(s.note)}</span>` : ''}</div>`;
+  return `<div class="set-x">${s.pin ? `<span class="pin-tag">incl. ${fmtN(pinKg(), 3)} kg gym pin</span>` : ''}${v.map(x => `<button class="set-vid" data-a="playVideo" data-id="${x.id}">${svgIcon(UI_ICONS.play, 12)} ${x.analysis?.est ? `${fmtN(x.analysis.est.last, 2)} m/s${x.analysis.est.rir <= 4 ? ` · ~RPE ${fmtN(10 - x.analysis.est.rir)}` : ''}` : 'Video'}</button>`).join('')}${s.note ? `<span>${esc(s.note)}</span>` : ''}</div>`;
 }
 // Warm-up ramp to the first working weight: empty bar, then about 40 / 60 / 80 %.
 function addWarmups(e) {
@@ -368,17 +367,19 @@ function setRow(e, s, k, ei, si, label, cols, hasE, live, cardio) {
   const b = `set:${k}:${ei}:${si}`;
   const pr = s.isPR ? '<span class="pr">PR</span>' : '';
   let rest = '';
-  if (s.done && (liveRest || s.restAfter != null)) rest = `<div class="rest ${liveRest ? 'live' : ''}">${I.timer}${liveRest ? `<span data-since="${s.doneAt}"></span>&nbsp;resting` : `${fmtClock(s.restAfter)} rest`}${pr}</div>`;
+  const tapE = live && hasE && beta('effort');
+  if (s.done && ((liveRest && !beta('effort')) || s.restAfter != null)) rest = `<div class="rest ${liveRest ? 'live' : ''}">${I.timer}${liveRest ? `<span data-since="${s.doneAt}"></span>&nbsp;resting` : `${fmtClock(s.restAfter)} rest`}${pr}</div>`;
   else if (pr) rest = `<div class="rest">${pr}</div>`;
   const hold = isHold(ex(e.exId));
   if (hold && live && !s.done) rest += holdTimer(e, s, ei, si);
   rest += setExtras(s);
+  if (tapE) rest = effortChips(e, s, ei, si) + rest;
   return `<div class="swipe" data-swipe data-w="${k}" data-ei="${ei}" data-si="${si}"><div class="swipe-bg">${I.trash}</div><div class="swipe-fg">
     <div class="set-row ${s.done && live ? 'done' : ''}" style="grid-template-columns:${cols}">
       <button class="set-n" data-a="setMenu" data-w="${k}" data-ei="${ei}" data-si="${si}" aria-label="Set ${label} options">${label}</button>
       <input inputmode="decimal" data-bind="${b}:w" value="${esc(s.w)}" placeholder="${esc(live ? s.pw : '')}" aria-label="${cardio ? 'Distance in km' : 'Weight in kg'}">
       <input inputmode="${cardio ? 'decimal' : 'numeric'}" data-bind="${b}:r" value="${esc(s.r)}" placeholder="${esc(live ? s.pr : '')}" aria-label="${cardio ? 'Minutes' : hold ? 'Seconds' : 'Reps'}">
-      ${hasE ? `<input inputmode="decimal" data-bind="${b}:e" value="${esc(s.e)}" placeholder="–" aria-label="${e.et}">` : ''}
+      ${tapE ? effortCell(e, s, ei, si) : hasE ? `<input inputmode="decimal" data-bind="${b}:e" value="${esc(s.e)}" placeholder="–" aria-label="${e.et}">` : ''}
       ${live ? `<button class="check" data-a="toggleSet" data-ei="${ei}" data-si="${si}" aria-label="${s.done ? 'Mark not done' : 'Mark done'}">${I.check}</button>` : ''}
     </div>${rest}</div></div>`;
 }
@@ -438,8 +439,8 @@ function vHistory() {
   const progIds = [...new Set(S.workouts.map(w => w.programId).filter(id => id && S.programs.some(p => p.id === id)))];
   const chips = progIds.length ? `<div class="chip-row">${[['all', 'All'], ...progIds.map(id => [id, S.programs.find(p => p.id === id).name]), ['none', 'No program']]
     .map(([v, l]) => `<button class="chip ${UI.histProg === v ? 'on' : ''}" data-a="histProg" data-v="${v}">${esc(l)}</button>`).join('')}</div>` : '';
-  return header('History', { sub }) + `<div class="pad">${searchBox('histQ', UI.histQ, 'Search workouts or exercises')}
-    ${seg('histSort', [['new', 'Newest'], ['old', 'Oldest'], ['long', 'Longest'], ['vol', 'Volume']], UI.histSort)}${chips}
+  return header('History', { sub }) + `<div class="pad">${beta('sort') ? histTools() : searchBox('histQ', UI.histQ, 'Search workouts or exercises')}
+    ${beta('sort') ? '' : seg('histSort', [['new', 'Newest'], ['old', 'Oldest'], ['long', 'Longest'], ['vol', 'Volume']], UI.histSort)}${chips}
     <div id="hist-list">${histList()}</div></div>`;
 }
 function vWorkout(id) {
@@ -454,12 +455,12 @@ function vWorkout(id) {
     <div data-reorder="wex:${id}">${w.exercises.map((e, ei) => exCard(e, ei, id)).join('')}</div>
     <button class="big-btn ghost" data-a="addExToWorkout" data-w="${id}">${I.plus} Add exercise</button>
     <textarea class="notes" data-bind="wn:${id}" placeholder="Workout notes">${esc(w.notes)}</textarea></div>`;
-  return top + `<div class="pad"><div class="stats">
+  const stats = `<div class="stats">
       <div class="stat"><div class="k">Duration</div><div class="v">${fmtDur(w.end - w.start)}</div></div>
       <div class="stat"><div class="k">Volume</div><div class="v">${fmtVol(wVolume(w))}</div></div>
       <div class="stat"><div class="k">Working sets</div><div class="v">${wSets(w)}</div></div>
-      <div class="stat"><div class="k">PRs</div><div class="v">${prs}</div></div></div>
-    ${workoutOverview(w)}
+      <div class="stat"><div class="k">PRs</div><div class="v">${prs}</div></div></div>`;
+  return top + `<div class="pad">${beta('workout') ? workoutMore(w, stats) : stats + workoutOverview(w)}
     ${w.exercises.map(e => { const x = ex(e.exId), cardio = isCardio(x); const vids = VIDS.filter(v => v.workoutId === w.id && v.exId === e.exId); let n = 0; return `<section class="card excard">
       <div class="ex-hd"><button class="ex-title" data-a="openExercise" data-id="${x.id}">${icon(x.icon)}<span class="ex-name"><span>${esc(x.name)}</span></span></button>
       <button class="icon-btn sm" data-a="addVideo" data-ex="${x.id}" data-w="${w.id}" aria-label="Add video">${I.video}</button></div>
@@ -713,15 +714,14 @@ function progressPane() {
   if (D.focus.length) hl += card('Focus points', 'target', D.focus.map(f => `<div class="row focus-row"><span class="row-main"><span class="row-t">${esc(f.t)}</span><span class="row-s">${esc(f.s)}</span></span></div>`).join(''));
   if (!hl) hl = `<div class="empty">No highlights this ${per} yet. Keep logging and changes in your lifts appear here.</div>`;
   const sorted = MUSCLES.map(([k, n]) => [k, n, D.heat[k]]).sort((a, b) => b[2] - a[2]);
-  return `${seg1}
+  const top = `${seg1}
     <div class="stats">
       <div class="stat"><div class="k">Workouts</div><div class="v">${D.cur.n}</div><div class="d">${deltaTxt(D.cur.n, D.prev.n)}</div></div>
       <div class="stat"><div class="k">Working sets</div><div class="v">${D.cur.sets}</div><div class="d">${deltaTxt(D.cur.sets, D.prev.sets)}</div></div>
       <div class="stat"><div class="k">Volume</div><div class="v">${fmtVol(D.cur.vol)}</div><div class="d">${deltaTxt(D.cur.vol, D.prev.vol, fmtVol)}</div></div>
       <div class="stat"><div class="k">PRs</div><div class="v">${D.cur.prs}</div><div class="d">${deltaTxt(D.cur.prs, D.prev.prs)}</div></div></div>
-    ${hl}
-    <div class="sec-hd"><h2>Weekly sets per muscle</h2></div>
-    <div class="card heat-card">
+    ${hl}`;
+  const muscles = `<div class="card heat-card">
       ${seg('heatMode', [['frac', 'Fractional'], ['prim', 'Primary only']], UI.heatMode)}
       <div class="row eff-row"><span class="row-main"><span class="row-t">Effort-adjusted</span><span class="row-s">Easy sets count less (RPE 7 = ¾, RPE 6 = ½)</span></span>${sw(UI.heatEff, 'heatEff', '')}</div>
       <p class="muted hint">${UI.heatMode === 'frac' ? 'Main muscles count 1 set, helping muscles ½ set. A bench set counts as 1 chest, ½ triceps and ½ front delts.' : 'Only the main muscle of each exercise counts.'} Averaged per week over the last ${days} days.</p>
@@ -730,8 +730,12 @@ function progressPane() {
       <p class="heat-info" id="heat-info">Tap a muscle to see its sets.</p>
     </div>
     <div class="card list">${sorted.map(([k, n, v]) => `<div class="mbar" data-a="muscleInfo" data-m="${k}"><span>${n}</span><span class="bar zoned"><i style="width:${Math.min(100, v / 25 * 100)}%;opacity:${ZONE_OP[zoneOf(v)] || 0}"></i></span><b>${fmtN(v)}</b></div>`).join('')}</div>
-    <p class="muted hint">The shaded band marks 10–20 sets a week, where most people grow best.</p>
-    ${eventsCard(S.events || [])}`;
+    <p class="muted hint">The shaded band marks 10–20 sets a week, where most people grow best.</p>`, events = eventsCard(S.events || []);
+  if (beta('analyze')) return analyzeBeta({ top, muscles, events });
+  return `${top}
+    <div class="sec-hd"><h2>Weekly sets per muscle</h2></div>
+    ${muscles}
+    ${events}`;
 }
 
 /* ---------- Body ---------- */
@@ -770,7 +774,7 @@ function accountPane() {
       <div class="btn-row"><button class="pill" data-a="syncNow">Sync now</button><button class="link danger" data-a="signOut">Sign out</button></div></div>`
     : `<div class="card"><div class="acct"><span class="avatar">${I.person}</span><span class="row-main"><span class="row-t">Guest</span><span class="row-s">Your data is only on this phone</span></span></div>
       <p class="muted hint">Sign in to back up your training and see it on your PC. Videos stay on this phone.</p>${signInButtons()}</div>`;
-  return `${acct}
+  return `${beta('profile') ? accountLine() : acct}
     <div class="stats three">
       <div class="stat"><div class="k">Workouts</div><div class="v">${S.workouts.length}</div></div>
       <div class="stat"><div class="k">Last 30 days</div><div class="v">${month}</div></div>
@@ -989,20 +993,27 @@ function renderPicker() {
 function openExEdit(id, preset = {}) {
   const x = id ? ex(id) : { name: UI.picker?.q || '', sec: preset.sec || S.sections[0].id, icon: 'barbell', m: { p: [], s: [] }, parent: preset.parent || '', note: '' };
   if (!id && preset.parent) { const p = ex(preset.parent); x.sec = p.sec; x.icon = p.icon; x.m = cloneM(p.m); }
-  UI.edit = { id, name: x.name, sec: x.sec, icon: x.icon, m: cloneM(x.m), parent: x.parent || '', kind: x.kind || '', note: x.note || '', touchedM: !!id };
+  UI.edit = { id, name: x.name, sec: x.sec, icon: x.icon, m: cloneM(x.m), parent: x.parent || '', kind: x.kind || '', et: x.et || '', note: x.note || '', touchedM: !!id };
   const mains = S.exercises.filter(y => !y.archived && isMain(y) && y.id !== id && !noReps(y)).sort((a, b) => a.name.localeCompare(b.name));
-  const hasKids = id && kidsOf(id).length;
+  const hasKids = id && kidsOf(id).length, short = !id && !preset.parent && beta('newex');
+  if (short && !preset.sec) {   // start in the section you last added to, not always SBD
+    let last = null; try { last = localStorage.getItem('lastSec'); } catch {}
+    x.sec = UI.edit.sec = (S.sections.find(s => s.id === last) || S.sections.find(s => s.id !== 's-sbd') || S.sections[0]).id;
+  }
+  const muscles = `<p class="label">Muscles</p><p class="muted hint">Tap once for main muscle (1 set), twice for helping muscle (½ set).</p>
+    <div class="chips" id="m-chips">${muscleChips(UI.edit.m)}</div>`;
   sheet(`<div class="sh-hd"><button class="link" data-a="closeSheet">Cancel</button><h3>${id ? 'Edit exercise' : 'New exercise'}</h3><button class="link strong" data-a="saveEx">Save</button></div>
     <div class="sh-body"><div class="field"><input data-bind="edit.name" value="${esc(x.name)}" placeholder="Name, e.g. Hammer Strength Pullover" aria-label="Exercise name"></div><p class="err" id="ex-err"></p>
     <p class="label">Section</p><div class="chips" id="sec-chips">${S.sections.map(s => `<button class="chip ${s.id === x.sec ? 'on' : ''}" data-a="editSec" data-id="${s.id}">${esc(s.name)}</button>`).join('')}</div>
+    ${short ? muscles : ''}${short ? '<details class="more"><summary>More options</summary>' : ''}
     <p class="label">Variation of</p>
     ${hasKids ? `<p class="muted hint">This is a main lift with ${kidsOf(id).length} variations, so it can't be a variation itself.</p>` : `<select class="select" data-bind="edit.parent" aria-label="Variation of"><option value="">None, it's its own lift</option>${mains.map(m => `<option value="${m.id}" ${m.id === x.parent ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>`}
     <p class="label">Logged as</p>${seg('editKind', [['', 'Weight & reps'], ['hold', 'Weight & time'], ['cardio', 'Distance & time']], x.kind || '')}
     ${id && sessionsFor(id).length ? '<p class="muted hint">Changing this doesn’t convert sets you’ve already logged. For a static hold, make a variation instead.</p>' : ''}
-    <p class="label">Muscles</p><p class="muted hint">Tap once for main muscle (1 set), twice for helping muscle (½ set).</p>
-    <div class="chips" id="m-chips">${muscleChips(UI.edit.m)}</div>
+    <p class="label">Effort</p>${seg('editEt', ET_OPTS, x.et || '')}
+    ${short ? '' : muscles}
     <p class="label">Machine settings</p><textarea class="notes small" data-bind="edit.note" placeholder="Seat height, grip, cues…">${esc(x.note || '')}</textarea>
-    <p class="label">Icon</p><div class="icon-grid">${Object.keys(EX_ICONS).map(k => `<button class="icon-cell ${k === x.icon ? 'on' : ''}" data-a="editIcon" data-k="${k}" aria-label="${k} icon">${icon(k, 30)}</button>`).join('')}</div>
+    <p class="label">Icon</p><div class="icon-grid">${Object.keys(EX_ICONS).map(k => `<button class="icon-cell ${k === x.icon ? 'on' : ''}" data-a="editIcon" data-k="${k}" aria-label="${k} icon">${icon(k, 30)}</button>`).join('')}</div>${short ? '</details>' : ''}
     ${id ? `<div class="sec-hd"></div><button class="big-btn ghost" data-a="newVariation" data-id="${isMain(x) ? id : x.parent}">${I.plus} New variation of ${esc(mainOf(x).name)}</button><button class="big-btn ghost danger" data-a="deleteEx" data-id="${id}">Delete exercise</button>` : ''}</div>`, { cls: 'full' });
   if (!id) setTimeout(() => $('[data-bind="edit.name"]')?.focus(), 350);
 }
@@ -1050,18 +1061,21 @@ async function openSettings() {
       <div class="row"><span class="row-main"><span class="row-t">Keep screen on</span><span class="row-s">While a workout is running</span></span>${sw(st.wake, 'togglePref', 'wake')}</div>
     </div>
     <p class="label">Effort per set</p>${seg('setEffort', [['RPE', 'RPE'], ['RIR', 'RIR'], ['off', 'Off']], st.effort)}
-    <p class="muted hint">Default for new exercises. Switch any exercise during a workout from its ⋯ menu.</p>
+    <p class="muted hint">Used until you choose something else for an exercise or a section.</p>
+    <div class="card list"><button class="row" data-a="openEffort"><span class="row-main"><span class="row-t">RPE or RIR per section</span><span class="row-s">For example RIR on machines, RPE on the big three</span></span>${I.chevR}</button></div>
     <div class="card list"><button class="row" data-a="rpeGuide"><span class="row-ic">${I.info}</span><span class="row-main"><span class="row-t">How to rate RPE and RIR</span><span class="row-s">A short guide to logging effort accurately</span></span>${I.chevR}</button></div>
     <p class="label">Gym packages</p>
     <div class="card list">${PACKS.map(([k, n, sub]) => `<div class="row"><span class="row-main"><span class="row-t">${n}</span><span class="row-s">${sub} · ${S.exercises.filter(x => !x.archived && S.sections.find(s => s.id === x.sec)?.pack === k).length} exercises</span></span>${sw(S.settings.packs[k] !== false, 'togglePack', k)}</div>`).join('')}</div>
     <p class="muted hint">Switched-off packages are hidden from the library and the exercise picker. Workouts you logged with them are kept.</p>
     <p class="label">Library</p>
     <div class="card list"><button class="row" data-a="editSections"><span class="row-main"><span class="row-t">Edit sections</span><span class="row-s">${S.sections.length} sections</span></span>${I.chevR}</button></div>
+    <div id="fb-row">${fbRowHtml()}</div>
     <p class="label">Your data</p>
     <div class="card list">
       <button class="row" data-a="exportData"><span class="row-main"><span class="row-t">Export backup</span><span class="row-s">Saves workouts, programs and bodyweight as a file</span></span>${I.chevR}</button>
       <button class="row" data-a="importData"><span class="row-main"><span class="row-t">Import backup</span><span class="row-s">Replaces what's on this phone</span></span>${I.chevR}</button></div>
     <p class="muted hint">${storage ? esc(storage) + '. ' : ''}${Sync.on ? 'Synced to your account, except videos.' : 'Everything is stored only on this phone.'} Videos aren't included in the backup file.</p>
+    <p class="label">Beta</p><div id="beta-box">${betaBox()}</div>
     <div class="sec-hd"></div>
     <button class="big-btn ghost danger" data-a="eraseAll">Erase all data</button>
     <p class="muted hint center">Lift Log ${APP_VERSION}</p></div>`, { cls: 'full' });
@@ -1079,7 +1093,10 @@ async function exportData() {
 function whatsNew() {
   sheet(`<div class="sh-hd"><span></span><h3>What's new</h3><button class="link strong" data-a="closeSheet">Done</button></div>
     <div class="sh-body"><h2 style="margin:4px 4px 12px">Lift Log ${APP_VERSION}</h2><div class="card list news">
-    ${[['trash', 'Skip an exercise', '“Remove exercise” now sits right under the sets. It only affects today’s workout, and you can undo it.'],
+    ${[['gear', 'Beta features', 'Settings has a new Beta switch. Turn it on to try new layouts early, one by one. It is off by default.'],
+      ['target', 'RPE or RIR sticks', 'Choose RPE or RIR for a whole section in Settings, or for one exercise. It also follows along when you swap exercise.'],
+      ['video', 'Fairer effort from video', 'The analyzer shows RPE first, compares the speed with your best lifts, and says so when it can’t tell.'],
+      ['trash', 'Skip an exercise', '“Remove exercise” now sits right under the sets. It only affects today’s workout, and you can undo it.'],
       ['check', 'Clean up duplicates', 'If the Library lists an exercise twice, it offers to clean up. You see how many sessions each copy has and can merge their history.'],
       ['chart', 'Faster Library', 'Sections fold in and out, and each exercise shows a small graph of your last 3 months.'],
       ['target', 'Better graphs', 'Tap a point to see the set behind it. The number on top is now your best in the period, not your latest.'],
@@ -1286,7 +1303,8 @@ const A = {
       if (s.r === '' && /^\d+([.,]\d+)?$/.test(s.pr)) s.r = s.pr;
       if (!(num(s.r) > 0)) { toast(isCardio(ex(e.exId)) ? 'Enter minutes first' : isHold(ex(e.exId)) ? 'Enter the time first' : 'Enter reps first'); $(`[data-bind="set:a:${el.dataset.ei}:${el.dataset.si}:r"]`)?.focus(); return; }
       s.done = true; s.doneAt = Date.now(); haptic();
-    } else { s.done = false; s.doneAt = null; }
+      if (beta('effort') && !s.warm && e.et !== 'off' && !s.e) UI.effPick = s.id;
+    } else { s.done = false; s.doneAt = null; if (UI.effPick === s.id) UI.effPick = null; }
     recomputeRests(w); markActivePRs(); save(); render();
   },
   async discardWorkout() {
@@ -1369,7 +1387,7 @@ const A = {
     if (!UI.edit.touchedM) { UI.edit.m = cloneM(MP[ICON_PRESET[el.dataset.k]] || MP.none); $('#m-chips').innerHTML = muscleChips(UI.edit.m); }
     if (!UI.edit.id && CARDIO_ICONS.has(el.dataset.k) && !UI.edit.kind) { UI.edit.kind = 'cardio'; $$('.sheet .seg button').forEach(b => b.classList.toggle('on', b.dataset.v === 'cardio')); }
   },
-  editKind(el) { UI.edit.kind = el.dataset.v; $$('.sheet .seg button').forEach(b => b.classList.toggle('on', b === el)); },
+  editKind(el) { UI.edit.kind = el.dataset.v; pickSeg(el); },
   editMuscle(el) {
     const m = UI.edit.m, k = el.dataset.k; UI.edit.touchedM = true;
     if (m.p.includes(k)) { m.p = m.p.filter(x => x !== k); m.s.push(k); }
@@ -1387,9 +1405,9 @@ const A = {
     let id = E.id;
     const fields = { name, sec, icon: E.icon, m: cloneM(E.m), note: E.note.trim() };
     if (E.kind) fields.kind = E.kind;
-    if (id) { const x = ex(id); Object.assign(x, fields); if (!E.kind) delete x.kind; if (parent) x.parent = parent; else delete x.parent; }
-    else { id = uid(); S.exercises.push({ id, ...fields, ...(parent ? { parent } : {}) }); }
-    save();
+    if (id) { const x = ex(id); Object.assign(x, fields); if (!E.kind) delete x.kind; if (parent) x.parent = parent; else delete x.parent; if (E.et) x.et = E.et; else delete x.et; }
+    else { id = uid(); S.exercises.push({ id, ...fields, ...(E.et ? { et: E.et } : {}), ...(parent ? { parent } : {}) }); try { localStorage.setItem('lastSec', sec); } catch {} }
+    refreshEts(); save();
     const P = UI.picker, V = UI.afterVar; UI.picker = null; UI.afterVar = null;
     closeSheet();
     if (P && !E.id) P.onDone([id]);
@@ -1490,7 +1508,7 @@ const A = {
   },
 };
 
-Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS);
+Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS, BETA_ACTIONS);
 
 function openNote(id) {
   const x = ex(id);
