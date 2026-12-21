@@ -290,7 +290,7 @@ function vTrain() {
   }).join('');
   const loose = S.programs.filter(p => !p.split || !(S.splits || []).some(s => s.id === p.split));
   const last = [...S.workouts].sort((a, b) => b.start - a.start)[0];
-  return header('Train') + `<div class="pad">
+  return header('Train', { right: bellBtn() }) + `<div class="pad">
     ${weekCard()}
     <button class="big-btn" data-a="startEmpty">${I.plus} Start empty workout</button>
     ${splits}
@@ -404,6 +404,7 @@ function vProgram(id) {
       : `<div class="empty">No exercises yet.</div>`}
     <button class="big-btn ghost" data-a="addExToProgram" data-id="${id}">${I.plus} Add exercise</button>
     <div class="sec-hd"></div>
+    ${Sync.on ? `<button class="big-btn ghost" data-a="sendProgram" data-id="${id}">Send to a friend</button>` : ''}
     <button class="big-btn ghost" data-a="dupProgram" data-id="${id}">Duplicate program</button>
     <button class="big-btn ghost danger" data-a="deleteProgram" data-id="${id}">Delete program</button></div>`;
 }
@@ -473,6 +474,7 @@ function vWorkout(id) {
       ${vids.length ? vidGrid(vids) : ''}</section>`; }).join('')}
     ${w.notes ? `<div class="card"><div class="muted" style="font-size:13px;font-weight:600;margin-bottom:4px">Notes</div>${esc(w.notes).replace(/\n/g, '<br>')}</div>` : ''}
     <div class="sec-hd"></div>
+    ${ownSocial(w)}
     <button class="big-btn" data-a="repeatWorkout" data-id="${id}">Repeat this workout</button>
     <button class="big-btn ghost" data-a="saveAsProgram" data-id="${id}">Turn into program</button>
     <button class="big-btn ghost danger" data-a="deleteWorkout" data-id="${id}">Delete workout</button></div>`;
@@ -762,7 +764,7 @@ function bodyPane() {
 
 /* ---------- Profile ---------- */
 function vProfile() {
-  return header('Profile', { right: `<button class="icon-btn" data-a="settings" aria-label="Settings">${I.gear}</button>` })
+  return header('Profile', { right: `<span class="hd-btns">${bellBtn()}<button class="icon-btn" data-a="settings" aria-label="Settings">${I.gear}</button></span>` })
     + `<div class="pad">${seg('profSeg', [['me', 'Me'], ['friends', 'Friends'], ['body', 'Body']], UI.profSeg, 'top')}${UI.profSeg === 'body' ? bodyPane() : UI.profSeg === 'friends' ? friendsPane() : mePane()}</div>`;
 }
 function signInButtons() {
@@ -1098,7 +1100,11 @@ async function exportData() {
 function whatsNew() {
   sheet(`<div class="sh-hd"><span></span><h3>What's new</h3><button class="link strong" data-a="closeSheet">Done</button></div>
     <div class="sh-body"><h2 style="margin:4px 4px 12px">Lift Log ${APP_VERSION}</h2><div class="card list news">
-    ${[['calendar', 'Week plan', 'Choose a program for each day on the Train tab. Today’s workout is one tap away, and you can move or skip a day.'],
+    ${[['person', 'Messages', 'Write to friends or make a group, under Profile → Friends. You can also send photos.'],
+      ['list', 'Send programs and splits', 'Send a program or a whole split to a friend. They see it as a card and save their own copy with one tap.'],
+      ['note', 'Comments', 'Comment on your friends’ workouts in the feed.'],
+      ['clock', 'Activity', 'The bell at the top of Train and Profile shows new messages, likes, comments and friend requests.'],
+      ['calendar', 'Week plan', 'Choose a program for each day on the Train tab. Today’s workout is one tap away, and you can move or skip a day.'],
       ['calendar', 'Calendar', 'Tap the calendar button in History to see a whole month. Tap a day to open the workout.'],
       ['person', 'Physique', 'Progress photos with side-by-side comparison, at the bottom of Profile → Body. They stay on this phone, and you can lock them with a code.'],
       ['gear', 'Beta features', 'Settings has a new Beta switch. Turn it on to try new layouts early, one by one. It is off by default.'],
@@ -1184,7 +1190,7 @@ const A = {
   },
   async signOut() {
     if (!await confirmSheet('Sign out', { title: 'Sign out?', msg: 'Your data stays on this phone and in your account. Changes made while signed out aren’t synced.' })) return;
-    await Sync.signOut(); Social.data = null; render(); toast('Signed out');
+    await Sync.signOut(); Social.data = null; Social.at = 0; Chat.reset(); render(); toast('Signed out');
   },
   syncNow() { Sync.run(true); },
 
@@ -1221,7 +1227,7 @@ const A = {
     const sp = S.splits.find(s => s.id === el.dataset.id); if (!sp) return;
     const nx = nextDay(sp);
     const items = [...(nx ? [{ label: `Start ${nx.name}`, run: () => A.startProgram({ dataset: { id: nx.id } }) }] : []),
-      { label: 'Add a day', run: () => A.newProgram({ dataset: { split: sp.id } }) }, { label: 'Rename split', run: async () => { const n = await inputSheet('Rename split', sp.name); if (n) { sp.name = n; save(); render(); } } },
+      { label: 'Add a day', run: () => A.newProgram({ dataset: { split: sp.id } }) }, ...(Sync.on ? [{ label: 'Send split to a friend', run: () => sendPlan(S.programs.filter(p => p.split === sp.id), sp.name) }] : []), { label: 'Rename split', run: async () => { const n = await inputSheet('Rename split', sp.name); if (n) { sp.name = n; save(); render(); } } },
       { label: 'Delete split', danger: true, run: async () => { if (await confirmSheet('Delete split', { title: `Delete “${sp.name}”?`, msg: 'Its days are kept as separate programs.' })) { S.splits = S.splits.filter(s => s !== sp); for (const p of S.programs) if (p.split === sp.id) delete p.split; save(); render(); } } }];
     const i = await actionSheet(items, { title: sp.name }); if (i != null && i >= 0) items[i].run();
   },
@@ -1465,7 +1471,13 @@ const A = {
       <div class="sh-body player"><video controls playsinline autoplay src="${url}"></video>
       <p class="muted" style="margin:10px 4px">${fmtDate(v.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}${w ? ' · ' + esc(w.name) : ''}</p>
       ${isCardio(ex(v.exId)) ? '' : `<button class="big-btn" data-a="vbtOpen" data-id="${v.id}">${v.analysis ? 'View bar path and speed' : 'Analyze bar path and speed'}</button><p class="muted hint center">Experimental · estimates reps in reserve from bar speed</p>`}
+      <button class="big-btn ghost" data-a="shareVideo" data-id="${v.id}">Share</button>
       <button class="big-btn ghost danger" data-a="deleteVideo" data-id="${v.id}">Delete video</button></div>`, { onClose: () => URL.revokeObjectURL(url) });
+  },
+  shareVideo(el) {
+    const v = VIDS.find(x => x.id === el.dataset.id); if (!v) return;
+    const type = v.blob.type || 'video/mp4', ext = /quicktime/.test(type) ? 'mov' : /webm/.test(type) ? 'webm' : 'mp4';
+    sharePhotoFile(new File([v.blob], `${ex(v.exId).name.replace(/[^\w -]/g, '')}-${isoDay(v.date)}.${ext}`, { type }));
   },
   async deleteVideo(el) {
     const id = el.dataset.id;
@@ -1510,13 +1522,13 @@ const A = {
   async eraseAll() {
     if (!await confirmSheet('Erase everything', { title: 'Erase all data?', msg: 'Every workout, program, bodyweight entry, video and Physique photo on this phone is deleted, and you’re signed out (your account keeps its copy). Export a backup first if you might want it back.' })) return;
     const theme = S.settings.theme;
-    await Sync.signOut();
+    await Sync.signOut(); Social.data = null; Chat.reset();
     S = freshState(); S.settings.theme = theme; await DB.clearVideos(); await physWipe(); VIDS = []; save(true);
     UI.stack = { train: [], history: [], analyze: [], library: [], profile: [] }; UI.tab = 'train'; render(); toast('All data erased');
   },
 };
 
-Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS, BETA_ACTIONS, PLAN_ACTIONS, PHYS_ACTIONS);
+Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS, BETA_ACTIONS, PLAN_ACTIONS, PHYS_ACTIONS, CHAT_ACTIONS);
 
 function openNote(id) {
   const x = ex(id);
@@ -1774,7 +1786,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => S 
   render();
   if (showNews) setTimeout(whatsNew, 400);
   else if (fresh && Sync.ready) setTimeout(welcome, 300);
-  Sync.run(true);
+  Sync.run(true); socialWake();
   setInterval(tick, 1000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

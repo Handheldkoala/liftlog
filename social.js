@@ -2,7 +2,7 @@
 /* Lift Log social — opt-in. You share a short summary of your training (recent workouts, best lifts, rank) with
    friends you add by code. Only people on your own friends list can read it; your full data stays private.
    Cloud layout: codes/{CODE} = {uid} · profiles/{uid} = summary · profiles/{uid}/friends/{friendUid}
-                 profiles/{uid}/likes/{workoutId_likerUid} · requests/{toUid}/in/{fromUid} */
+                 profiles/{uid}/likes/{workoutId_likerUid} · profiles/{uid}/comments/{id} · requests/{toUid}/in/{fromUid} */
 
 const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const Social = {
@@ -30,7 +30,7 @@ const Social = {
     const { fs, db } = await this.fb(), uid = Sync.rec.uid, code = S.settings.social?.code;
     if (code) await fs.deleteDoc(fs.doc(db, 'codes/' + code)).catch(() => {});
     await fs.deleteDoc(fs.doc(db, 'profiles/' + uid)).catch(() => {});
-    S.settings.social = null; save(true); this.data = null;
+    S.settings.social = null; save(true); this.data = null; this.at = 0; Chat.reset();
   },
 
   // What friends see. Kept small: no notes, no videos, no bodyweight.
@@ -66,28 +66,34 @@ const Social = {
     this.loading = true; this.err = '';
     try {
       const { fs, db } = await this.fb(), uid = Sync.rec.uid;
-      const [fr, rq, mine] = await Promise.all([
+      // Comments may not be readable yet, and that must never stop the feed from loading.
+      const coms = u => fs.getDocs(fs.query(fs.collection(db, `profiles/${u}/comments`), fs.orderBy('ts', 'desc'), fs.limit(150))).then(q => q.docs.map(d => ({ id: d.id, ...d.data() })), () => []);
+      const [fr, rq, mine, cmine] = await Promise.all([
         fs.getDocs(fs.collection(db, `profiles/${uid}/friends`)),
         fs.getDocs(fs.collection(db, `requests/${uid}/in`)),
         fs.getDocs(fs.collection(db, `profiles/${uid}/likes`)),
+        coms(uid),
       ]);
       const friends = await Promise.all(fr.docs.map(async d => {
-        const f = { uid: d.id, ...d.data(), ok: false, p: null, likes: [] };
+        const f = { uid: d.id, ...d.data(), ok: false, p: null, likes: [], comments: [] };
         try {
           const ps = await fs.getDoc(fs.doc(db, 'profiles/' + d.id));
           if (ps.exists()) {
-            f.ok = true; f.p = ps.data(); f.name = f.p.name || f.name;
-            f.likes = (await fs.getDocs(fs.collection(db, `profiles/${d.id}/likes`))).docs.map(x => x.data());
+            f.ok = true; f.p = cleanProfile(ps.data()); f.name = f.p.name || f.name;
+            const [lk, cm] = await Promise.all([fs.getDocs(fs.collection(db, `profiles/${d.id}/likes`)), coms(d.id)]);
+            f.likes = lk.docs.map(x => x.data()); f.comments = cm;
           }
         } catch { /* not accepted yet */ }
         return f;
       }));
-      this.data = { friends, requests: rq.docs.map(d => ({ uid: d.id, ...d.data() })).filter(r => !friends.some(f => f.uid === r.uid && f.ok)),
+      this.at = Date.now();
+      this.data = { friends, cmine, requests: rq.docs.map(d => ({ uid: d.id, ...d.data() })).filter(r => !friends.some(f => f.uid === r.uid && f.ok)),
         mine: mine.docs.map(d => d.data()).sort((a, b) => (b.ts?.toMillis?.() || 0) - (a.ts?.toMillis?.() || 0)) };
       // Someone who added you and whom you already added back: the request is no longer needed.
       for (const r of rq.docs) if (friends.some(f => f.uid === r.id)) fs.deleteDoc(r.ref).catch(() => {});
     } catch (e) { this.err = e.code === 'permission-denied' ? 'The cloud refused access' : (e.message || 'Could not load friends'); }
     this.loading = false;
+    refreshSocial(); if (Chat.cid) { chatHead(); chatBody(); } Chat.listen();
     if (UI.tab === 'profile' && !document.activeElement?.matches?.('#view input, #view textarea')) render();
   },
 
@@ -140,7 +146,7 @@ function feedCard({ f, r }, me = Sync.rec?.uid) {
     <button class="feed-hd" data-a="openFriend" data-id="${f.uid}">${avatar(f.name)}<span class="row-main"><span class="row-t">${esc(f.name)}</span><span class="row-s">${esc(r.name)} · ${ago(r.start)}</span></span></button>
     <p class="feed-sum">${fmtDur(r.dur)} · ${r.sets} sets · ${fmtVol(r.vol)}${r.prs ? ` · <b>${r.prs} PR${r.prs > 1 ? 's' : ''}</b>` : ''}</p>
     <div class="feed-lines">${(r.lines || []).map(l => `<div><span class="row-ic">${icon(l.i, 20)}</span><span>${esc(l.n)}</span><span class="muted">${esc(l.s)}${l.pr ? '<span class="pr">PR</span>' : ''}</span></div>`).join('')}</div>
-    <div class="feed-ft"><button class="like ${liked ? 'on' : ''}" data-a="socLike" data-f="${f.uid}" data-w="${r.id}" aria-pressed="${liked}">${svgIcon(UI_ICONS.heart, 20)}<span>${likes.length || ''}</span></button>
+    <div class="feed-ft"><button class="like ${liked ? 'on' : ''}" data-a="socLike" data-f="${f.uid}" data-w="${r.id}" aria-pressed="${liked}">${svgIcon(UI_ICONS.heart, 20)}<span>${likes.length || ''}</span></button>${comBtn(f.uid, r)}
       <span class="muted small">${likes.length ? esc(likes.map(l => l.by === me ? 'You' : l.name).slice(0, 3).join(', ')) + (likes.length > 3 ? ` +${likes.length - 3}` : '') : ''}</span></div></div>`;
 }
 function friendsPane() {
@@ -154,6 +160,7 @@ function friendsPane() {
     <p class="err" id="add-err"></p>
     ${reqs.length ? `<div class="sec-hd"><h2>Requests</h2></div><div class="card list">${reqs.map(r => `<div class="row">${avatar(r.name)}<span class="row-main"><span class="row-t">${esc(r.name || 'Someone')}</span><span class="row-s">Wants to be friends</span></span>
       <button class="pill" data-a="socAccept" data-id="${r.uid}">Accept</button><button class="link danger small" data-a="socDecline" data-id="${r.uid}">Decline</button></div>`).join('')}</div>` : ''}
+    <div class="sec-hd"><h2>Messages</h2><button class="link strong" data-a="newChat">New</button></div><div id="msg-list">${msgList()}</div>
     <div class="sec-hd"><h2>Feed</h2>${Social.loading ? '<span class="muted small">Loading…</span>' : `<button class="link" data-a="socRefresh">Refresh</button>`}</div>
     ${Social.err ? `<p class="err">${esc(Social.err)}</p>` : ''}
     ${feedItems().map(x => feedCard(x)).join('') || `<div class="empty">${friends.length ? 'Your friends’ workouts show up here.' : 'Add a friend with their code, or share yours. When they add you back, their workouts show up here.'}</div>`}
@@ -168,6 +175,7 @@ function openFriend(fid) {
       <div class="fr-hd">${avatar(f.name, 'big')}<div><p class="rank-name">${esc(f.name)}</p><p class="rank-sub">${p.total} workouts${p.since ? ' since ' + fmtDate(p.since, { month: 'short', year: 'numeric' }) : ''} · ${p.month} in the last 30 days</p></div></div>
       ${p.rank ? `<div class="card rank-hero">${ring(.5, p.rank.n)}<div class="rank-main"><p class="k">Rank</p><p class="rank-name">${esc(p.rank.name)}</p><p class="rank-sub">${p.rank.total} kg total</p></div></div>` : ''}
       ${p.best && Object.keys(p.best).length ? `<div class="stats three">${['s', 'b', 'd'].map(k => `<div class="stat"><div class="k">${LIFT_NAMES[k]}</div><div class="v">${p.best[k] ? fmtN(p.best[k]) : '–'}</div><div class="d">est. 1RM</div></div>`).join('')}</div>` : ''}
+      <button class="big-btn" data-a="openDm" data-id="${f.uid}">Message</button>
       <div class="sec-hd"><h2>Recent</h2></div>${(p.recent || []).map(r => feedCard({ f, r })).join('') || '<div class="empty">No workouts yet.</div>'}`}
     <div class="sec-hd"></div><button class="big-btn ghost danger" data-a="socRemove" data-id="${f.uid}">Remove friend</button></div>`, { cls: 'full' });
 }

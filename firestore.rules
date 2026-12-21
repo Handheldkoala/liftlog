@@ -33,6 +33,74 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly(['by', 'name', 'wid', 'wname', 'ts']);
         allow delete: if signedIn() && resource.data.by == me();
       }
+      // Comments on this person's workouts: seen by their friends, removable by the writer and the owner.
+      match /comments/{id} {
+        allow read: if signedIn() && (me() == uid || friendOf(uid));
+        allow create: if signedIn() && (me() == uid || friendOf(uid)) && request.resource.data.by == me()
+          && request.resource.data.keys().hasOnly(['by', 'name', 'wid', 'wname', 'text', 'ts'])
+          && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 500
+          && request.resource.data.name is string && request.resource.data.name.size() <= 60
+          && request.resource.data.ts == request.time;
+        allow delete: if signedIn() && (me() == uid || resource.data.by == me());
+      }
+    }
+
+    // Messages. Only the people in a chat can read it. Two people can write to each other while both are on the
+    // other's friends list, and you can only be added to a group by someone on your own friends list.
+    match /chats/{cid} {
+      function chat() { return get(/databases/$(database)/documents/chats/$(cid)).data; }
+      function mutual(uid) { return friendOf(uid) && exists(/databases/$(database)/documents/profiles/$(me())/friends/$(uid)); }
+      function member() { return signedIn() && me() in chat().members; }
+      function canWrite() { return member() && (chat().group || mutual(chat().members.removeAll([me()])[0])); }
+      function now() { return request.resource.data; }
+      function was() { return resource.data; }
+      function changed() { return now().diff(was()).affectedKeys(); }
+      function goodLast() {
+        return now().last.keys().hasOnly(['by', 'k', 't', 'ts']) && now().last.by == me() && now().last.ts == request.time
+          && now().last.k is string && now().last.k.size() <= 10 && now().last.t is string && now().last.t.size() <= 200;
+      }
+      function newDirect() {
+        return now().group == false && now().members.size() == 2 && cid == now().members[0] + '_' + now().members[1]
+          && me() in now().members && !('last' in now()) && mutual(now().members.removeAll([me()])[0]);
+      }
+      function newGroup() { return now().group == true && now().members == [me()] && goodLast(); }
+      function added() { return now().members.removeAll(was().members); }
+
+      allow read: if signedIn() && me() in resource.data.members;
+      allow create: if signedIn() && now().by == me()
+        && now().keys().hasOnly(['members', 'names', 'group', 'name', 'by', 'last'])
+        && now().names is map && now().names.keys().hasOnly(now().members)
+        && now().name is string && now().name.size() <= 60 && (newDirect() || newGroup());
+      allow update: if signedIn() && me() in was().members && (
+        // a new message, or clearing the preview after deleting one (allowed even when no longer friends)
+        (changed().hasOnly(['last']) && goodLast()
+          && (was().group || mutual(was().members.removeAll([me()])[0]) || (now().last.k == 'del' && now().last.t == '')))
+        // add one friend to a group
+        || (was().group && changed().hasOnly(['members', 'names']) && now().members.size() == was().members.size() + 1
+          && now().members.size() <= 12 && now().members.hasAll(was().members) && added().size() == 1 && friendOf(added()[0])
+          && now().names.diff(was().names).affectedKeys().hasOnly(added()))
+        // leave a group
+        || (was().group && changed().hasOnly(['members']) && now().members == was().members.removeAll([me()]))
+        // rename a group
+        || (was().group && changed().hasOnly(['name']) && now().name is string && now().name.size() > 0 && now().name.size() <= 60)
+      );
+
+      match /msgs/{mid} {
+        allow read: if member();
+        allow create: if canWrite() && request.resource.data.by == me() && request.resource.data.ts == request.time
+          && request.resource.data.keys().hasOnly(['by', 'k', 't', 'd', 'th', 'ts'])
+          && request.resource.data.k in ['text', 'img', 'prog', 'split']
+          && request.resource.data.t is string && request.resource.data.t.size() <= 2000
+          && request.resource.data.get('d', '') is string && request.resource.data.get('d', '').size() <= 60000
+          && request.resource.data.get('th', '') is string && request.resource.data.get('th', '').size() <= 60000;
+        allow delete: if member() && resource.data.by == me();
+      }
+      match /imgs/{mid} {
+        allow read: if member();
+        allow create: if canWrite() && request.resource.data.by == me() && request.resource.data.keys().hasOnly(['by', 'data'])
+          && request.resource.data.data is string && request.resource.data.data.size() <= 700000;
+        allow delete: if member() && resource.data.by == me();
+      }
     }
 
     // Friend requests: the sender writes one; the receiver reads and clears them.
