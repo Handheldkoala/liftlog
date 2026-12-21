@@ -46,7 +46,7 @@ const Social = {
       lines: w.exercises.filter(e => e.sets.some(working)).slice(0, 5).map(e => {
         const x = ex(e.exId), ss = e.sets.filter(working), cardio = isCardio(x);
         const top = ss.reduce((m, s) => (!m || e1rm(num(s.w) || 0, num(s.r)) > e1rm(num(m.w) || 0, num(m.r))) ? s : m, null);
-        return { n: x.name, i: x.icon, s: `${ss.length} × ${setLabel(top, undefined, cardio)}`, pr: ss.some(s => s.isPR) };
+        return { n: x.name, i: x.icon, s: `${ss.length} × ${setLabel(top, undefined, labelKind(x))}`, pr: ss.some(s => s.isPR) };
       }),
     }));
     const month = ws.filter(w => w.start > Date.now() - 30 * DAY).length;

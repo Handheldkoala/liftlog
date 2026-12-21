@@ -23,7 +23,7 @@ const ZONE_OP = [0, .28, .52, .8, 1];
 
 /* ---------- SBD lookups ---------- */
 function sbdMains() {
-  const mains = S.exercises.filter(x => !x.archived && !x.parent && !isCardio(x));
+  const mains = S.exercises.filter(x => !x.archived && !x.parent && !noReps(x));
   const find = re => mains.find(x => x.sec === 's-sbd' && re.test(x.name)) || mains.find(x => re.test(x.name));
   return { s: find(/^(back )?squat$/i) || find(/squat/i), b: find(/^bench( press)?$/i) || find(/bench/i), d: find(/^(conventional )?deadlift$/i) || find(/deadlift/i) };
 }
@@ -70,18 +70,22 @@ function ring(frac, n) {
 function ranksPane() {
   const st = S.settings, sex = st.sex, bw = latestBw(), mode = UI.rankMode;
   const sexSeg = `<p class="label">Compared with</p>${seg('setSex', [['m', 'Men'], ['f', 'Women']], sex || '')}`;
-  if (!sex) return `<div class="empty">Ranks compare your squat, bench and deadlift with your bodyweight. Pick who to compare with to start.</div>${sexSeg}`;
-  if (!bw) return `<div class="empty">Log your bodyweight to see your ranks.<button class="link" data-a="goBody">Log bodyweight</button></div>${sexSeg}`;
   const M = sbdMains(), best = {};
   for (const k of ['s', 'b', 'd']) best[k] = M[k] ? bestRecent(M[k].id) : null;
-  if (!best.s && !best.b && !best.d) return `<div class="empty">Log a squat, bench press or deadlift and your ranks show up here.</div>${sexSeg}`;
   const total = ['s', 'b', 'd'].reduce((a, k) => a + (best[k]?.v || 0), 0), full = best.s && best.b && best.d;
+  const missing = ['s', 'b', 'd'].filter(k => !best[k]).map(k => LIFT_NAMES[k].toLowerCase());
+  const totalCard = total ? `<div class="card total-card"><p class="k">Your total</p><p class="big">${fmtN(total, 0)} <small>kg</small></p>
+      <p class="delta">${missing.length ? `Without ${missing.join(' and ')}, not logged in the last 6 months` : 'Best estimated 1RMs from the last 6 months'}</p>
+      <div class="total-l">${['s', 'b', 'd'].map(k => `<div><b>${best[k] ? fmtN(best[k].v) : '–'}</b><span>${LIFT_NAMES[k]}</span></div>`).join('')}</div></div>` : '';
+  if (!sex) return `${totalCard}<div class="empty">Ranks compare your squat, bench and deadlift with your bodyweight. Pick who to compare with to start.</div>${sexSeg}`;
+  if (!bw) return `${totalCard}<div class="empty">Log your bodyweight to see your ranks.<button class="link" data-a="goBody">Log bodyweight</button></div>${sexSeg}`;
+  if (!best.s && !best.b && !best.d) return `<div class="empty">Log a squat, bench press or deadlift and your ranks show up here.</div>${sexSeg}`;
   const tt = kgTable('t', mode, bw, sex), L = levelAt(total, tt);
   const score = mode === 'dots' ? `${fmtN(dots(total, bw, sex), 0)} DOTS` : `${fmtN(total / bw, 2)}× bodyweight`;
   const hero = full ? `<div class="card rank-hero">${ring(L.frac, L.i + 1)}<div class="rank-main"><p class="k">Overall</p><p class="rank-name">${L.name}</p>
       <p class="rank-sub">${score} · ${fmtN(total, 0)} kg total</p>
       <p class="rank-next">${L.need ? `+${fmtN(Math.ceil(L.need / 2.5) * 2.5)} kg on your total to reach <b>${LEVELS[L.i + 1]}</b>` : 'Top level — outstanding.'}</p></div></div>`
-    : `<div class="empty small">Log all three lifts to get an overall rank.</div>`;
+    : `${totalCard}<div class="empty small">Log all three lifts to get an overall rank.</div>`;
   const rows = ['s', 'b', 'd'].map(k => {
     const b = best[k]; if (!b) return `<div class="row"><span class="row-ic">${icon(M[k]?.icon || 'barbell', 24)}</span><span class="row-main"><span class="row-t">${LIFT_NAMES[k]}</span><span class="row-s">Not logged in the last 6 months</span></span></div>`;
     const l = levelAt(b.v, kgTable(k, mode, bw, sex));
@@ -133,7 +137,7 @@ function liftTrend(exId) {
 function vbtCard() {
   const M = sbdMains(), lifts = [['s', 'Squat'], ['b', 'Bench'], ['d', 'Deadlift']].filter(([k]) => M[k]);
   const cur = lifts.some(([k]) => k === UI.vbtLift) ? UI.vbtLift : lifts[0]?.[0];
-  const sv = VIDS.filter(v => v.setId && !isCardio(ex(v.exId))).sort((a, b) => (b.date || 0) - (a.date || 0)).slice(0, 4);
+  const sv = VIDS.filter(v => v.setId && !noReps(ex(v.exId))).sort((a, b) => (b.date || 0) - (a.date || 0)).slice(0, 4);
   return `<div class="card ana-card"><p class="ana-t">${I.video} Bar path and speed</p>
     <p class="ana-s">Pick a set video and tap the plate. The app follows the bar and estimates reps in reserve from bar speed. Side view is most accurate; angled up to 60° works too.</p>
     ${lifts.length ? `${seg('vbtLift', lifts, cur, 'sm')}<button class="big-btn" data-a="vbtPick">Choose a video</button>` : ''}
@@ -143,7 +147,7 @@ function vbtCard() {
 function analyzerPane() {
   if (S.workouts.length < 3) return vbtCard() + `<div class="empty">Log a few more workouts and the analyzer can also spot trends, fatigue and what to lift next time.</div>`;
   const now = Date.now(), recent = S.workouts.filter(w => w.start >= now - 60 * DAY);
-  const counts = {}; for (const w of recent) for (const e of w.exercises) if (!isCardio(ex(e.exId)) && e.sets.some(working)) counts[e.exId] = (counts[e.exId] || 0) + 1;
+  const counts = {}; for (const w of recent) for (const e of w.exercises) if (!noReps(ex(e.exId)) && e.sets.some(working)) counts[e.exId] = (counts[e.exId] || 0) + 1;
   const main = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([id]) => liftTrend(id)).filter(Boolean);
   // Overall direction
   const avgPct = main.length ? main.reduce((a, t) => a + t.pct, 0) / main.length : 0;
@@ -161,7 +165,7 @@ function analyzerPane() {
   // Next session
   const nexts = main.filter(t => t.next).map(t => hlRow(t.exId, `${t.next.reps} × ${fmtN(t.next.w)}`, `${t.tired ? 'Ease off: ' : ''}aim for RPE ${t.next.rpe} · ${pctTxt(t.pct)} lately`)).join('');
   // Rep ranges and effort, last 30 days
-  const sets30 = S.workouts.filter(w => w.start >= now - 30 * DAY).flatMap(w => w.exercises.filter(e => !isCardio(ex(e.exId))).flatMap(e => e.sets.filter(working).map(s => ({ ...s, et: e.et }))));
+  const sets30 = S.workouts.filter(w => w.start >= now - 30 * DAY).flatMap(w => w.exercises.filter(e => !noReps(ex(e.exId))).flatMap(e => e.sets.filter(working).map(s => ({ ...s, et: e.et }))));
   const bars = (rows, total) => rows.map(([l, n]) => `<div class="mbar static"><span>${l}</span><span class="bar"><i style="width:${total ? (n / total * 100).toFixed(0) : 0}%"></i></span><b>${total ? fmtN(n / total * 100, 0) : 0}%</b></div>`).join('');
   const rr = [['1–5 reps', s => num(s.r) <= 5], ['6–10 reps', s => num(s.r) >= 6 && num(s.r) <= 10], ['11–15 reps', s => num(s.r) >= 11 && num(s.r) <= 15], ['16+ reps', s => num(s.r) >= 16]].map(([l, f]) => [l, sets30.filter(f).length]);
   const withE = sets30.filter(s => isFinite(rpeOf(s)));
@@ -221,7 +225,7 @@ function workoutKcal(w) {
     const x = ex(e.exId);
     for (const s of e.sets.filter(performed)) {
       if (isCardio(x)) { cardio += (num(s.r) || 0) / 60; continue; }
-      const t = ((num(s.r) || 0) * 4 + 10) / 3600, rpe = rpeOf({ e: s.e, et: e.et });
+      const t = (isHold(x) ? num(s.r) || 0 : (num(s.r) || 0) * 4 + 10) / 3600, rpe = rpeOf({ e: s.e, et: e.et });
       const met = isFinite(rpe) ? Math.min(8, Math.max(4, rpe - 2)) : 5.5;
       work += t; workMet += t * met;
     }
@@ -236,6 +240,7 @@ function workoutBadges(w) {
     const x = ex(e.exId); if (isCardio(x)) continue;
     const ws = e.sets.filter(working); if (!ws.length) continue;
     const name = esc(x.name);
+    if (isHold(x)) { const h = ws.filter(s => s.isPR); if (h.length) out.push(['timer', 'Longest hold', `${name} · ${setLabel(h.at(-1), undefined, 'hold')}`]); continue; }
     for (const s of ws) { const v = e1rm(num(s.w) || 0, num(s.r)); if (!best || v > best.v) best = { v, s, x }; }
     const prs = ws.filter(s => s.isPR);
     if (prs.length) out.push(['trophy', 'New est. 1RM', `${name} · ${fmtN(maxOf(prs, s => e1rm(num(s.w) || 0, num(s.r))))} kg`]);

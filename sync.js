@@ -111,12 +111,15 @@ const Sync = {
           const rm = JSON.parse(r.j), localChanged = mh !== R.meta;
           if (!localChanged) Object.assign(S, { sections: rm.sections, exercises: rm.exercises, programs: rm.programs, body: rm.body, events: rm.events || [], splits: rm.splits || [], settings: Object.assign({}, S.settings, rm.settings, { theme: S.settings.theme }) });
           else {   // changed on both sides (or first sign-in on this device): keep everything from both
-            S.sections = mergeById(rm.sections, S.sections); S.exercises = mergeById(rm.exercises, S.exercises);
+            const mine = new Set(S.exercises.map(x => x.id));
+            S.sections = mergeById(rm.sections, S.sections); S.exercises = mergeExercises(rm.exercises, S.exercises);
             S.programs = mergeById(rm.programs, S.programs); S.body = mergeById(rm.body, S.body); S.events = mergeById(rm.events, S.events); S.splits = mergeById(rm.splits, S.splits);
+            foldNewTwins(rm.exercises, mine);
           }
           changed = true;
         }
       }
+      if (applyAliases()) changed = true;
       const nm = syncJSON(metaOf(S)), nh = syncHash(nm);
       if (!md.exists() || md.data().h !== nh) await fs.setDoc(mref, { j: nm, h: nh, ts: fs.serverTimestamp() });
       R.meta = nh;

@@ -69,7 +69,8 @@ const secOf = x => S.sections.find(s => s.id === x.sec);
 const isMain = x => !x.parent || !S.exercises.some(y => y.id === x.parent && !y.archived);
 const kidsOf = id => S.exercises.filter(x => x.parent === id && !x.archived);
 const mainOf = x => isMain(x) ? x : ex(x.parent);
-const familyIds = id => { const m = mainOf(ex(id)); return [m.id, ...kidsOf(m.id).map(k => k.id)]; };
+// Same way of logging only: seconds from a static hold must not be read as reps.
+const familyIds = id => { const x = ex(id), m = mainOf(x); return [m.id, ...kidsOf(m.id).map(k => k.id)].filter(i => (ex(i).kind || '') === (x.kind || '')); };
 const isCardio = x => x.kind === 'cardio';
 // Hidden when its gym package is switched off in Settings (history keeps it).
 const packOff = x => { const p = S.sections.find(s => s.id === x.sec)?.pack; return !!p && S.settings.packs?.[p] === false; };
@@ -96,9 +97,9 @@ function bestE1rm(exId) {
   for (const w of S.workouts) for (const e of w.exercises) if (e.exId === exId) for (const s of e.sets) if (working(s)) b = Math.max(b, e1rm(num(s.w) || 0, num(s.r)));
   return b;
 }
-const strengthEx = e => !isCardio(ex(e.exId));
+const strengthEx = e => !noReps(ex(e.exId));
 const wVolume = w => w.exercises.filter(strengthEx).reduce((v, e) => v + e.sets.filter(working).reduce((a, s) => a + (num(s.w) || 0) * num(s.r), 0), 0);
-const wSets = w => w.exercises.filter(strengthEx).reduce((n, e) => n + e.sets.filter(working).length, 0);
+const wSets = w => w.exercises.filter(e => !isCardio(ex(e.exId))).reduce((n, e) => n + e.sets.filter(working).length, 0);
 const wPRs = w => w.exercises.reduce((n, e) => n + e.sets.filter(s => s.isPR).length, 0);
 function effortText(s, et) {
   et = et || s.et;
@@ -107,6 +108,7 @@ function effortText(s, et) {
 }
 function setLabel(s, et, cardio) {
   const w = num(s.w);
+  if (cardio === 'hold') return (w > 0 ? fmtN(w) + ' kg · ' : '') + fmtSecs(s.r) + (et !== undefined ? effortText(s, et) : '');
   if (cardio) return `${num(s.r) || 0} min${w > 0 ? ' · ' + fmtN(w, 2) + ' km' : ''}`;
   return (w > 0 ? fmtN(w) + ' × ' : '') + (num(s.r) || 0) + (et !== undefined ? effortText(s, et) : '');
 }
@@ -147,15 +149,16 @@ function recomputeRests(w) {
   done.forEach((d, i) => { d.s.restAfter = i < done.length - 1 ? Math.round((done[i + 1].s.doneAt - d.s.doneAt) / 1000) : null; });
   const last = done[done.length - 1];
   w.lastDoneAt = last ? last.s.doneAt : null;
-  w.lastLabel = last ? `${ex(last.e.exId).name} · ${setLabel(last.s, undefined, isCardio(ex(last.e.exId)))}` : '';
+  w.lastLabel = last ? `${ex(last.e.exId).name} · ${setLabel(last.s, undefined, labelKind(ex(last.e.exId)))}` : '';
 }
 function recomputeAllPRs() {
-  const best = {};
+  const best = {}, holds = {};
   for (const w of [...S.workouts].sort((a, b) => a.start - b.start)) for (const e of w.exercises) {
     const cardio = isCardio(ex(e.exId));
     for (const s of [...e.sets].sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0))) {
       s.isPR = false;
       if (cardio || !working(s)) continue;
+      if (isHold(ex(e.exId))) { const h = holds[e.exId] = holds[e.exId] || []; s.isPR = beatsHolds(s, h); h.push(s); continue; }
       const v = e1rm(num(s.w) || 0, num(s.r)), b = best[e.exId] || 0;
       if (b > 0 && v > b + 1e-9) s.isPR = true;
       if (v > b) best[e.exId] = v;
@@ -168,6 +171,11 @@ function markActivePRs() {
     const before = bestE1rm(e.exId); let best = before;
     for (const s of e.sets) s.isPR = false;
     if (isCardio(ex(e.exId))) continue;
+    if (isHold(ex(e.exId))) {
+      const h = sessionsFor(e.exId).flatMap(o => o.sets.filter(y => !y.warm));
+      for (const s of e.sets.filter(working).sort((a, b) => a.doneAt - b.doneAt)) { s.isPR = beatsHolds(s, h); if (h.length) h.push(s); }
+      continue;
+    }
     for (const s of e.sets.filter(working).sort((a, b) => a.doneAt - b.doneAt)) {
       const v = e1rm(num(s.w) || 0, num(s.r));
       s.isPR = before > 0 && v > best + 1e-9;
@@ -250,10 +258,11 @@ function header(title, { back: b, right = '', sub = '', lead = '' } = {}) {
 const searchBox = (bind, val, ph = 'Search') => `<div class="search">${I.search}<input type="search" placeholder="${ph}" data-bind="${bind}" value="${esc(val)}" autocomplete="off" autocorrect="off"></div>`;
 const seg = (action, opts, cur, cls = '') => `<div class="seg ${cls}" role="tablist">${opts.map(([v, l]) => `<button role="tab" aria-selected="${v === cur}" class="${v === cur ? 'on' : ''}" data-a="${action}" data-v="${v}">${l}</button>`).join('')}</div>`;
 const sw = (on, a, k) => `<button class="switch ${on ? 'on' : ''}" role="switch" aria-checked="${on}" data-a="${a}" data-k="${k}"><span></span></button>`;
-function exRow(x, { meta = '', a = 'openExercise', trail = I.chevR, sub = false, fam = '' } = {}) {
-  return `<div class="row ${sub ? 'sub' : ''}"><button class="row-hit" data-a="${a}" data-id="${x.id}"><span class="row-ic">${icon(x.icon, sub ? 22 : 26)}</span><span class="row-main"><span class="row-t">${esc(x.name)}</span>${meta ? `<span class="row-s">${meta}</span>` : ''}</span></button>${fam}${trail}</div>`;
+function exRow(x, { meta = '', a = 'openExercise', trail = I.chevR, sub = false, fam = '', graph = '' } = {}) {
+  if (fam) { const n = kidsOf(x.id).length; meta = [meta, `${n} variation${n > 1 ? 's' : ''}`].filter(Boolean).join(' · '); if (trail === I.chevR) trail = ''; }
+  return `<div class="row ${sub ? 'sub' : ''}"><button class="row-hit" data-a="${a}" data-id="${x.id}"><span class="row-ic">${icon(x.icon, sub ? 22 : 26)}</span><span class="row-main"><span class="row-t">${esc(x.name)}</span>${meta ? `<span class="row-s">${meta}</span>` : ''}</span>${graph}</button>${fam}${trail}</div>`;
 }
-const famToggle = (x, a, open) => { const n = kidsOf(x.id).length; return n ? `<button class="var-tog ${open ? 'open' : ''}" data-a="${a}" data-id="${x.id}" aria-expanded="${open}">${n} variation${n > 1 ? 's' : ''}${I.chevR}</button>` : ''; };
+const famToggle = (x, a, open) => { const n = kidsOf(x.id).length; return n ? `<button class="var-tog ${open ? 'open' : ''}" data-a="${a}" data-id="${x.id}" aria-expanded="${open}" aria-label="Show ${n} variation${n > 1 ? 's' : ''}">${I.chevD}</button>` : ''; };
 function vidUrl(v) { const u = URL.createObjectURL(v.blob); UI.urls.push(u); return u; }
 function vidGrid(list) {
   return `<div class="vgrid">${list.map(v => `<button class="vthumb" data-a="playVideo" data-id="${v.id}" aria-label="Play video from ${fmtDate(v.date)}"><video muted playsinline preload="metadata" src="${vidUrl(v)}#t=0.1"></video><span class="vplay">${svgIcon(UI_ICONS.play, 26)}</span><span class="vdate">${fmtDate(v.date, { day: 'numeric', month: 'short' })}</span></button>`).join('')}</div>`;
@@ -295,7 +304,7 @@ function foldSummary(e, x) {
   const cardio = isCardio(x);
   let top = null;
   for (const s of done) if (!top || (num(s.w) || 0) > (num(top.w) || 0)) top = s;
-  return `${done.length}/${e.sets.length} sets${top ? ' · ' + (cardio ? setLabel(top, undefined, true) : 'top ' + setLabel(top)) : ''}`;
+  return `${done.length}/${e.sets.length} sets${top ? ' · ' + (cardio ? setLabel(top, undefined, true) : 'top ' + setLabel(top, undefined, labelKind(x))) : ''}`;
 }
 function exCard(e, ei, k) {
   const w = getW(k), live = k === 'a', x = ex(e.exId), cardio = isCardio(x);
@@ -315,10 +324,11 @@ function exCard(e, ei, k) {
     ${fam ? `<button class="var-chip" data-a="switchVar" data-w="${k}" data-ei="${ei}">${isMain(x) ? 'Variations' : 'Variation of ' + esc(mainOf(x).name)}${I.chevD}</button>` : ''}
     ${x.note ? `<p class="ex-note">${I.note}<span>${esc(x.note)}</span></p>` : ''}
     ${e.dn ? `<p class="ex-dnote">${esc(e.dn)}</p>` : ''}
-    ${last ? `<p class="ex-last">Last time${w.programId && last.w.programId === w.programId ? ' in this program' : ''}, ${fmtDate(last.w.start, { day: 'numeric', month: 'short' })}: ${last.sets.map(s => setLabel(s, undefined, cardio)).join(', ')}</p>` : ''}
-    <div class="set-row head" style="grid-template-columns:${cols}"><span>Set</span><span>${cardio ? 'km' : 'kg'}</span><span>${cardio ? 'Min' : 'Reps'}</span>${hasE ? `<button class="et" data-a="rpeGuide" data-w="${k}" data-ei="${ei}" aria-label="${e.et} guide">${e.et}${svgIcon(UI_ICONS.info, 13)}</button>` : ''}${live ? '<span></span>' : ''}</div>
+    ${last ? `<p class="ex-last">Last time${w.programId && last.w.programId === w.programId ? ' in this program' : ''}, ${fmtDate(last.w.start, { day: 'numeric', month: 'short' })}: ${last.sets.map(s => setLabel(s, undefined, labelKind(x))).join(', ')}</p>` : ''}
+    <div class="set-row head" style="grid-template-columns:${cols}"><span>Set</span><span>${cardio ? 'km' : 'kg'}</span><span>${cardio ? 'Min' : isHold(x) ? 'Sec' : 'Reps'}</span>${hasE ? `<button class="et" data-a="rpeGuide" data-w="${k}" data-ei="${ei}" aria-label="${e.et} guide">${e.et}${svgIcon(UI_ICONS.info, 13)}</button>` : ''}${live ? '<span></span>' : ''}</div>
     ${e.sets.map((s, si) => setRow(e, s, k, ei, si, s.warm ? 'W' : ++n, cols, hasE, live, cardio)).join('')}
-    <button class="add-set" data-a="addSet" data-w="${k}" data-ei="${ei}">${I.plus} Add set</button></section>`;
+    ${e.sets.length ? '' : '<p class="muted hint center">No sets left. Skipping this one?</p>'}
+    <div class="ex-foot"><button class="add-set" data-a="addSet" data-w="${k}" data-ei="${ei}">${I.plus} Add set</button><button class="add-set rm" data-a="removeEx" data-w="${k}" data-ei="${ei}">${I.trash} Remove exercise</button></div></section>`;
 }
 // A gym pin adds its own weight to the stack. It is counted in the set's weight, so volume, PRs and 1RMs include it.
 const pinKg = () => num(S.settings.pin) || .897;
@@ -351,12 +361,14 @@ function setRow(e, s, k, ei, si, label, cols, hasE, live, cardio) {
   let rest = '';
   if (s.done && (liveRest || s.restAfter != null)) rest = `<div class="rest ${liveRest ? 'live' : ''}">${I.timer}${liveRest ? `<span data-since="${s.doneAt}"></span>&nbsp;resting` : `${fmtClock(s.restAfter)} rest`}${pr}</div>`;
   else if (pr) rest = `<div class="rest">${pr}</div>`;
+  const hold = isHold(ex(e.exId));
+  if (hold && live && !s.done) rest += holdTimer(e, s, ei, si);
   rest += setExtras(s);
   return `<div class="swipe" data-swipe data-w="${k}" data-ei="${ei}" data-si="${si}"><div class="swipe-bg">${I.trash}</div><div class="swipe-fg">
     <div class="set-row ${s.done && live ? 'done' : ''}" style="grid-template-columns:${cols}">
       <button class="set-n" data-a="setMenu" data-w="${k}" data-ei="${ei}" data-si="${si}" aria-label="Set ${label} options">${label}</button>
       <input inputmode="decimal" data-bind="${b}:w" value="${esc(s.w)}" placeholder="${esc(live ? s.pw : '')}" aria-label="${cardio ? 'Distance in km' : 'Weight in kg'}">
-      <input inputmode="${cardio ? 'decimal' : 'numeric'}" data-bind="${b}:r" value="${esc(s.r)}" placeholder="${esc(live ? s.pr : '')}" aria-label="${cardio ? 'Minutes' : 'Reps'}">
+      <input inputmode="${cardio ? 'decimal' : 'numeric'}" data-bind="${b}:r" value="${esc(s.r)}" placeholder="${esc(live ? s.pr : '')}" aria-label="${cardio ? 'Minutes' : hold ? 'Seconds' : 'Reps'}">
       ${hasE ? `<input inputmode="decimal" data-bind="${b}:e" value="${esc(s.e)}" placeholder="–" aria-label="${e.et}">` : ''}
       ${live ? `<button class="check" data-a="toggleSet" data-ei="${ei}" data-si="${si}" aria-label="${s.done ? 'Mark not done' : 'Mark done'}">${I.check}</button>` : ''}
     </div>${rest}</div></div>`;
@@ -375,7 +387,7 @@ function vProgram(id) {
     ${p.items.length ? `<div class="card list" data-reorder="prog:${id}">${p.items.map((it, i) => { const x = ex(it.exId); return `<div class="row" data-ri="${i}">
       <span class="drag" data-drag aria-label="Drag to reorder">${I.grip}</span><span class="row-ic">${icon(x.icon)}</span>
       <span class="row-main"><span class="row-t">${esc(x.name)}</span>
-        <span class="row-s pfields"><input class="mini" inputmode="numeric" data-bind="pi:${id}:${i}:sets" value="${esc(it.sets)}" aria-label="Sets"> sets × <input class="mini" inputmode="numeric" data-bind="pi:${id}:${i}:reps" value="${esc(it.reps)}" placeholder="–" aria-label="Reps"> ${isCardio(x) ? 'min' : 'reps'}</span></span>
+        <span class="row-s pfields"><input class="mini" inputmode="numeric" data-bind="pi:${id}:${i}:sets" value="${esc(it.sets)}" aria-label="Sets"> sets × <input class="mini" inputmode="numeric" data-bind="pi:${id}:${i}:reps" value="${esc(it.reps)}" placeholder="–" aria-label="Reps"> ${isCardio(x) ? 'min' : isHold(x) ? 'sec' : 'reps'}</span></span>
       <button class="icon-btn sm" data-a="progItemMenu" data-id="${id}" data-i="${i}" aria-label="More options">${I.more}</button></div>`; }).join('')}</div>`
       : `<div class="empty">No exercises yet.</div>`}
     <button class="big-btn ghost" data-a="addExToProgram" data-id="${id}">${I.plus} Add exercise</button>
@@ -443,7 +455,7 @@ function vWorkout(id) {
       <div class="ex-hd"><button class="ex-title" data-a="openExercise" data-id="${x.id}">${icon(x.icon)}<span class="ex-name"><span>${esc(x.name)}</span></span></button>
       <button class="icon-btn sm" data-a="addVideo" data-ex="${x.id}" data-w="${w.id}" aria-label="Add video">${I.video}</button></div>
       ${e.dn ? `<p class="ex-dnote">${esc(e.dn)}</p>` : ''}
-      <div style="margin-top:8px">${e.sets.map(s => `<div class="wd-set"><span class="n">${s.warm ? 'W' : ++n}</span><span>${setLabel(s, e.et, cardio)}${s.isPR ? '<span class="pr">PR</span>' : ''}</span><span class="r">${s.restAfter != null ? fmtClock(s.restAfter) + ' rest' : ''}</span></div>${setExtras(s)}`).join('')}</div>
+      <div style="margin-top:8px">${e.sets.map(s => `<div class="wd-set"><span class="n">${s.warm ? 'W' : ++n}</span><span>${setLabel(s, e.et, labelKind(x))}${s.isPR ? '<span class="pr">PR</span>' : ''}</span><span class="r">${s.restAfter != null ? fmtClock(s.restAfter) + ' rest' : ''}</span></div>${setExtras(s)}`).join('')}</div>
       ${vids.length ? vidGrid(vids) : ''}</section>`; }).join('')}
     ${w.notes ? `<div class="card"><div class="muted" style="font-size:13px;font-weight:600;margin-bottom:4px">Notes</div>${esc(w.notes).replace(/\n/g, '<br>')}</div>` : ''}
     <div class="sec-hd"></div>
@@ -465,7 +477,7 @@ function finishEditing(id) {
 function useCounts() { const c = {}; for (const w of S.workouts) for (const e of w.exercises) c[e.exId] = (c[e.exId] || 0) + 1; return c; }
 const sessionsText = n => n ? `${n} session${n > 1 ? 's' : ''}` : '';
 function libList() {
-  const q = UI.libQ.trim().toLowerCase(), counts = useCounts();
+  const q = UI.libQ.trim().toLowerCase(), counts = useCounts(), sp = sparkData(), graph = x => spark(sp[x.id]);
   const live = S.exercises.filter(x => !x.archived && !packOff(x));
   if (q || UI.libSort === 'used') {
     let list = live.filter(x => x.name.toLowerCase().includes(q));
@@ -473,20 +485,24 @@ function libList() {
     if (UI.libSort === 'used') {
       list.sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0) || a.name.localeCompare(b.name));
       const used = list.filter(x => counts[x.id]), rest = list.filter(x => !counts[x.id]);
-      return (used.length ? `<p class="grp-t">Most used</p><div class="card list">${used.map(x => exRow(x, { meta: sessionsText(counts[x.id]) })).join('')}</div>` : `<div class="empty">Log a workout and your most used exercises will appear first.</div>`)
+      return (used.length ? `<p class="grp-t">Most used</p><div class="card list">${used.map(x => exRow(x, { meta: sessionsText(counts[x.id]), graph: graph(x) })).join('')}</div>` : `<div class="empty">Log a workout and your most used exercises will appear first.</div>`)
         + (rest.length ? `<p class="grp-t">Not used yet</p><div class="card list">${rest.map(x => exRow(x)).join('')}</div>` : '');
     }
-    return S.sections.map(s => { const xs = list.filter(x => x.sec === s.id).sort((a, b) => a.name.localeCompare(b.name)); return xs.length ? `<p class="grp-t">${esc(s.name)}</p><div class="card list">${xs.map(x => exRow(x, { meta: isMain(x) ? sessionsText(counts[x.id]) : 'Variation of ' + esc(mainOf(x).name) })).join('')}</div>` : ''; }).join('');
+    return S.sections.map(s => { const xs = list.filter(x => x.sec === s.id).sort((a, b) => a.name.localeCompare(b.name)); return xs.length ? `<p class="grp-t">${esc(s.name)}</p><div class="card list">${xs.map(x => exRow(x, { meta: [isMain(x) ? '' : 'Variation of ' + esc(mainOf(x).name), sessionsText(counts[x.id])].filter(Boolean).join(' · '), graph: graph(x) })).join('')}</div>` : ''; }).join('');
   }
-  return S.sections.filter(s => !(s.pack && S.settings.packs?.[s.pack] === false)).map(s => {
+  const anyOpen = S.sections.some(s => libSecs.has(s.id));
+  return dupBanner() + `<div class="lib-all"><button class="link" data-a="libAll">${anyOpen ? 'Fold all' : 'Unfold all'}</button></div>` + S.sections.filter(s => !(s.pack && S.settings.packs?.[s.pack] === false)).map(s => {
+    const shown = libSecs.has(s.id), n = live.filter(x => x.sec === s.id).length;
+    const head = `<button class="grp-t fold ${shown ? 'open' : ''}" data-a="libSec" data-id="${s.id}" aria-expanded="${shown}"><span>${esc(s.name)}</span><em>${n}</em>${I.chevR}</button>`;
+    if (!shown) return head;
     const mains = live.filter(x => x.sec === s.id && isMain(x)).sort((a, b) => s.id === 's-sbd' ? 0 : a.name.localeCompare(b.name));
     const orphans = live.filter(x => x.sec === s.id && !isMain(x) && ex(x.parent).sec !== s.id);
     const rows = mains.map(x => {
       const open = UI.libOpen.has(x.id);
-      return exRow(x, { meta: sessionsText(counts[x.id]), fam: famToggle(x, 'libFam', open) })
-        + (open ? kidsOf(x.id).sort((a, b) => a.name.localeCompare(b.name)).map(k => exRow(k, { meta: sessionsText(counts[k.id]), sub: true })).join('') : '');
-    }).join('') + orphans.map(x => exRow(x, { meta: 'Variation of ' + esc(mainOf(x).name) })).join('');
-    return `<p class="grp-t">${esc(s.name)}</p>${rows ? `<div class="card list">${rows}</div>` : `<div class="empty small">No exercises in this section yet.</div>`}`;
+      return exRow(x, { meta: sessionsText(counts[x.id]), graph: graph(x), fam: famToggle(x, 'libFam', open) })
+        + (open ? kidsOf(x.id).sort((a, b) => a.name.localeCompare(b.name)).map(k => exRow(k, { meta: sessionsText(counts[k.id]), sub: true, graph: graph(k) })).join('') : '');
+    }).join('') + orphans.map(x => exRow(x, { meta: 'Variation of ' + esc(mainOf(x).name), graph: graph(x) })).join('');
+    return `${head}${rows ? `<div class="card list">${rows}</div>` : `<div class="empty small">No exercises in this section yet.</div>`}`;
   }).join('');
 }
 function vLibrary() {
@@ -498,7 +514,14 @@ function vLibrary() {
 const RANGES = [['1m', '1M', 30], ['3m', '3M', 91], ['1y', '1Y', 365], ['all', 'All', Infinity]];
 const inRange = (pts, r) => { const d = RANGES.find(x => x[0] === r)[2]; const from = Date.now() - d * DAY; return pts.filter(p => p.t >= from); };
 function seriesOf(sess, fn) {
-  return sess.map(({ w, sets }) => { const work = sets.filter(s => !s.warm); if (!work.length) return null; const v = fn(work); return isFinite(v) && v > 0 ? { t: w.start, v } : null; }).filter(Boolean).reverse();
+  return sess.map(({ w, sets }) => {
+    const work = sets.filter(s => !s.warm); if (!work.length) return null;
+    const v = fn(work); if (!(isFinite(v) && v > 0)) return null;
+    // The set that made this point (or the best one that day), shown when the point is tapped.
+    const x = ex(work[0].exId), score = s => { const one = fn([s]); return isFinite(one) ? one : 0; };
+    const top = work.reduce((m, s) => score(s) > score(m) ? s : m);
+    return { t: w.start, v, id: w.id, l: setLabel(top, top.et, labelKind(x)) };
+  }).filter(Boolean).reverse();
 }
 const maxOf = (arr, f) => arr.reduce((m, s) => Math.max(m, f(s)), 0);
 function exPages(id) {
@@ -506,6 +529,7 @@ function exPages(id) {
   if (isCardio(x)) return [
     { key: 'dur', label: 'Time', unit: 'min', pts: seriesOf(sess, ws => ws.reduce((a, s) => a + (num(s.r) || 0), 0)) },
     { key: 'dist', label: 'Distance', unit: 'km', pts: seriesOf(sess, ws => ws.reduce((a, s) => a + (num(s.w) || 0), 0)) }];
+  if (isHold(x)) return holdPages(sess);
   const weighted = sess.some(({ sets }) => sets.some(s => num(s.w) > 0));
   if (!weighted && sess.length) return [
     { key: 'reps', label: 'Best set', unit: 'reps', pts: seriesOf(sess, ws => maxOf(ws, s => num(s.r) || 0)) },
@@ -525,7 +549,7 @@ function exPages(id) {
 function pageCard(p) {
   const extra = (p.toggle ? `<button class="chip mini-chip ${UI.e1rmLow ? 'on' : ''}" data-a="e1rmLow">1–5 reps only</button>` : '')
     + (p.wheel ? wheel() : '');
-  return chartCard({ label: p.label, pts: inRange(p.pts, UI.exRange), unit: p.unit, isVol: p.vol, note: p.note, extra, id: 'pg-' + p.key, evs: UI.exEvs || [] });
+  return chartCard({ label: p.label, pts: inRange(p.pts, UI.exRange), unit: p.unit, isVol: p.vol, note: p.note, extra, best: true, id: 'pg-' + p.key, evs: UI.exEvs || [] });
 }
 function wheel() {
   return `<div class="wheel" data-wheel aria-label="Number of reps"><div class="wheel-track">${Array.from({ length: 15 }, (_, i) => i + 1)
@@ -550,7 +574,11 @@ function vExercise(id) {
     <div class="carousel" data-carousel>${pages.map(p => `<div class="page">${pageCard(p)}</div>`).join('')}</div>
     ${pages.length > 1 ? `<div class="dots">${pages.map((p, i) => `<span class="${i === UI.exPage ? 'on' : ''}"></span>`).join('')}</div>` : ''}
     ${seg('exRange', RANGES.map(r => [r[0], r[1]]), UI.exRange)}
-    ${cardio ? '' : `<div class="stats">
+    ${isHold(x) ? `<div class="stats">
+      <div class="stat"><div class="k">Longest hold</div><div class="v">${all.length ? fmtSecs(maxOf(all, s => num(s.r) || 0)) : '–'}</div></div>
+      <div class="stat"><div class="k">Heaviest</div><div class="v">${heavy ? fmtN(heavy) + ' kg' : '–'}</div></div>
+      <div class="stat"><div class="k">Sessions</div><div class="v">${sess.length}</div></div>
+      <div class="stat"><div class="k">Total time</div><div class="v">${fmtSecs(all.reduce((a, s) => a + (num(s.r) || 0), 0))}</div></div></div>` : cardio ? '' : `<div class="stats">
       <div class="stat"><div class="k">Best est. 1RM</div><div class="v">${best ? fmtN(best) + ' kg' : '–'}</div></div>
       <div class="stat"><div class="k">Heaviest</div><div class="v">${heavy ? fmtN(heavy) + ' kg' : '–'}</div></div>
       <div class="stat"><div class="k">Sessions</div><div class="v">${sess.length}</div></div>
@@ -562,7 +590,7 @@ function vExercise(id) {
     <div class="sec-hd"><h2>History</h2>${sess.length ? `<span class="muted">${sess.length} session${sess.length > 1 ? 's' : ''}</span>` : ''}</div>
     ${sess.length ? sess.map(({ w, sets }) => `<button class="card" data-a="openWorkout" data-id="${w.id}">
       <div class="hist-hd"><span>${fmtDate(w.start, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span><span class="muted">${esc(w.name)}</span></div>
-      <div class="hist-sets">${sets.map(s => `<span class="${s.warm ? 'w' : ''}">${UI.exFamily && s.exId !== id ? `<em>${esc(ex(s.exId).name)}</em> ` : ''}${setLabel(s, s.et, cardio)}${s.isPR ? '<span class="pr">PR</span>' : ''}</span>`).join('')}</div></button>`).join('')
+      <div class="hist-sets">${sets.map(s => `<span class="${s.warm ? 'w' : ''}">${UI.exFamily && s.exId !== id ? `<em>${esc(ex(s.exId).name)}</em> ` : ''}${setLabel(s, s.et, labelKind(x))}${s.isPR ? '<span class="pr">PR</span>' : ''}</span>`).join('')}</div></button>`).join('')
       : `<div class="empty">Every set you log for ${esc(x.name)} will be listed here.</div>`}
   </div>`;
 }
@@ -585,7 +613,7 @@ function progressData(days) {
   const cur = all.filter(w => w.start >= from), prev = all.filter(w => w.start >= pfrom && w.start < from);
   const series = {};
   for (const w of all) for (const e of w.exercises) {
-    if (isCardio(ex(e.exId))) continue;
+    if (noReps(ex(e.exId))) continue;
     const b = maxOf(e.sets.filter(working), s => e1rm(num(s.w) || 0, num(s.r)));
     if (b > 0) (series[e.exId] = series[e.exId] || []).push({ t: w.start, v: b });
   }
@@ -665,7 +693,7 @@ function progressPane() {
   const per = plabel.toLowerCase();
   const card = (title, ic, body) => `<p class="grp-t hl-t">${I[ic]}${title}</p><div class="card list">${body}</div>`;
   let hl = '';
-  if (D.prs.length) hl += card('New records', 'trophy', D.prs.slice(-6).reverse().map(({ w, e, s }) => hlRow(e.exId, setLabel(s), `Est. 1RM ${fmtN(e1rm(num(s.w) || 0, num(s.r)))} kg · ${fmtDate(w.start, { day: 'numeric', month: 'short' })}`)).join('')
+  if (D.prs.length) hl += card('New records', 'trophy', D.prs.slice(-6).reverse().map(({ w, e, s }) => hlRow(e.exId, setLabel(s, undefined, labelKind(ex(e.exId))), `${isHold(ex(e.exId)) ? 'Longest hold at this weight' : `Est. 1RM ${fmtN(e1rm(num(s.w) || 0, num(s.r)))} kg`} · ${fmtDate(w.start, { day: 'numeric', month: 'short' })}`)).join('')
     + (D.prs.length > 6 ? `<p class="more-note">and ${D.prs.length - 6} more</p>` : ''));
   if (D.improving.length) hl += card('Getting stronger', 'up', D.improving.slice(0, 6).map(r => hlRow(r.id, `+${fmtN(r.d)} kg`, `Est. 1RM ${fmtN(r.v)} kg · +${fmtN(r.pct * 100)}%`)).join(''));
   if (D.plateaus.length) hl += card('Plateaus', 'flat', D.plateaus.slice(0, 6).map(r => hlRow(r.id, `${r.weeks} wk`, `No new best in ${r.weeks} weeks · ${r.since} sessions since ${fmtN(r.v)} kg`)).join(''));
@@ -765,9 +793,14 @@ function welcome() {
 
 /* ---------- Charts ---------- */
 const CW = 320, CH = 150;
-function chartHead(pts, unit, isVol, neutral) {
+function chartHead(pts, unit, isVol, neutral, best) {
   const f = v => isVol ? fmtVol(v).replace(/ (kg|t)$/, ' <small>$1</small>') : `${fmtN(v)} <small>${unit}</small>`;
   const last = pts[pts.length - 1], first = pts[0];
+  // Lifts show the best of the period: an easier day last week isn't a step back.
+  if (best && last) {
+    const top = pts.reduce((m, p) => p.v > m.v ? p : m);
+    return { big: f(top.v), up: false, delta: `Best, ${fmtDate(top.t, { day: 'numeric', month: 'short', year: 'numeric' })}${top !== last ? ` · latest ${isVol ? fmtVol(last.v) : fmtN(last.v) + ' ' + unit}` : ''}` };
+  }
   let delta = '', up = false;
   if (pts.length > 1) {
     const d = last.v - first.v; up = d > 0 && !neutral;
@@ -775,8 +808,8 @@ function chartHead(pts, unit, isVol, neutral) {
   } else if (last) delta = fmtDate(last.t, { day: 'numeric', month: 'short', year: 'numeric' });
   return { big: last ? f(last.v) : '–', delta: delta || '&nbsp;', up };
 }
-function chartCard({ label, pts, unit, isVol, neutral, note = '', extra = '', id = '', evs = [] }) {
-  const h = chartHead(pts, unit, isVol, neutral);
+function chartCard({ label, pts, unit, isVol, neutral, note = '', extra = '', id = '', evs = [], best }) {
+  const h = chartHead(pts, unit, isVol, neutral, best);
   return `<div class="card chart-card" ${id ? `id="${id}"` : ''} data-unit="${unit}" data-vol="${isVol ? 1 : ''}"><p class="k">${esc(label)}</p>
     <p class="big">${h.big}</p><p class="delta ${h.up ? 'up' : ''}">${h.delta}</p>
     <div class="chart-slot">${chart(pts, evs)}</div>${note ? `<p class="chart-note">${esc(note)}</p>` : ''}${evNote(pts, evs)}${extra}</div>`;
@@ -791,12 +824,12 @@ function chart(pts, evs = []) {
   const xy = pts.map(p => [X(p.t), Y(p.v)]);
   const line = xy.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
   const grid = [0, .5, 1].map(f => { const v = hi - f * (hi - lo), y = Y(v); return `<line class="gl" x1="${pl}" x2="${pl + W}" y1="${y}" y2="${y}"/><text x="${CW - 2}" y="${y + 3.5}" text-anchor="end">${fmtN(v, v >= 100 ? 0 : 1)}</text>`; }).join('');
-  const data = pts.map((p, i) => [+xy[i][0].toFixed(1), +xy[i][1].toFixed(1), p.t, +p.v.toFixed(2)]);
-  return `<svg class="chart" viewBox="0 0 ${CW} ${CH}" data-pts="${esc(JSON.stringify(data))}" role="img" aria-label="Graph of ${pts.length} entries">
+  const data = pts.map((p, i) => [+xy[i][0].toFixed(1), +xy[i][1].toFixed(1), p.t, +p.v.toFixed(2), p.id || '', p.l || '']);
+  return `<svg class="chart" data-a="chartTap" viewBox="0 0 ${CW} ${CH}" data-pts="${esc(JSON.stringify(data))}" role="img" aria-label="Graph of ${pts.length} entries">
     ${grid}<path class="ar" d="${line}L${xy[xy.length - 1][0]} ${pt + H}L${xy[0][0]} ${pt + H}Z"/><path class="ln" d="${line}"/>
     ${pts.length <= 40 ? xy.map(p => `<circle class="dot" cx="${p[0]}" cy="${p[1]}" r="2.6"/>`).join('') : ''}
     ${evs.filter(e => e.date >= t0 && e.date <= t1).map(e => { const x = X(e.date).toFixed(1); return `<line class="evl" x1="${x}" x2="${x}" y1="${pt}" y2="${pt + H}"/><circle class="evd k-${e.kind}" cx="${x}" cy="${pt + H}" r="3.4"><title>${esc(e.title)}</title></circle>`; }).join('')}
-    <line class="cur" x1="0" x2="0" y1="${pt}" y2="${pt + H}"/><circle class="hl" r="4.5" cx="0" cy="0"/>
+    <line class="cur" x1="0" x2="0" y1="${pt}" y2="${pt + H}"/><circle class="hl" r="4.5" cx="0" cy="0"/><circle class="sel" r="5" cx="0" cy="0"/>
     <text x="${pl}" y="${CH - 5}">${fmtDate(t0, { day: 'numeric', month: 'short' })}</text><text x="${pl + W}" y="${CH - 5}" text-anchor="end">${fmtDate(t1, { day: 'numeric', month: 'short' })}</text></svg>`;
 }
 function chartScrubAt(svg, clientX) {
@@ -848,9 +881,10 @@ function bindScrollers() {
 function refreshRepPage() {
   const id = UI.stack[UI.tab].at(-1)?.id; if (!id) return;
   const p = exPages(id).find(q => q.key === 'rep'), card = $('#pg-rep'); if (!p || !card) return;
-  const pts = inRange(p.pts, UI.exRange), h = chartHead(pts, 'kg');
+  const pts = inRange(p.pts, UI.exRange), h = chartHead(pts, 'kg', false, false, true);
   $('.k', card).textContent = p.label; $('.big', card).innerHTML = h.big;
   const d = $('.delta', card); d.innerHTML = h.delta; d.className = 'delta' + (h.up ? ' up' : '');
+  $('.pt-info', card)?.remove();
   $('.chart-slot', card).innerHTML = chart(pts); $('.chart-note', card).textContent = p.note;
 }
 
@@ -873,8 +907,12 @@ function closeSheet(instant) {
 function actionSheet(items, { title = '', msg = '' } = {}) {
   return new Promise(res => {
     const done = i => { if (UI.pick === done) UI.pick = null; res(i); };
+    // In long menus the destructive choice sits below the scrolling part, so it's never hidden.
+    const pin = it => it.danger && items.length > 6;
+    const btn = (it, i) => `<button class="as-btn ${it.danger ? 'danger' : ''}" data-a="pick" data-i="${i}">${esc(it.label)}</button>`;
     sheet(`<div class="as">${title || msg ? `<div class="as-head">${title ? `<p class="t">${esc(title)}</p>` : ''}${msg ? `<p>${esc(msg)}</p>` : ''}</div>` : ''}
-      <div class="as-group">${items.map((it, i) => `<button class="as-btn ${it.danger ? 'danger' : ''}" data-a="pick" data-i="${i}">${esc(it.label)}</button>`).join('')}</div>
+      <div class="as-group">${items.map((it, i) => pin(it) ? '' : btn(it, i)).join('')}</div>
+      ${items.some(pin) ? `<div class="as-group pinned">${items.map((it, i) => pin(it) ? btn(it, i) : '').join('')}</div>` : ''}
       <button class="as-btn as-cancel" data-a="pick" data-i="-1">Cancel</button></div>`, { cls: 'bare', onClose: () => { if (UI.pick === done) done(-1); } });
     UI.pick = done;
   });
@@ -940,14 +978,15 @@ function openExEdit(id, preset = {}) {
   const x = id ? ex(id) : { name: UI.picker?.q || '', sec: preset.sec || S.sections[0].id, icon: 'barbell', m: { p: [], s: [] }, parent: preset.parent || '', note: '' };
   if (!id && preset.parent) { const p = ex(preset.parent); x.sec = p.sec; x.icon = p.icon; x.m = cloneM(p.m); }
   UI.edit = { id, name: x.name, sec: x.sec, icon: x.icon, m: cloneM(x.m), parent: x.parent || '', kind: x.kind || '', note: x.note || '', touchedM: !!id };
-  const mains = S.exercises.filter(y => !y.archived && isMain(y) && y.id !== id && !isCardio(y)).sort((a, b) => a.name.localeCompare(b.name));
+  const mains = S.exercises.filter(y => !y.archived && isMain(y) && y.id !== id && !noReps(y)).sort((a, b) => a.name.localeCompare(b.name));
   const hasKids = id && kidsOf(id).length;
   sheet(`<div class="sh-hd"><button class="link" data-a="closeSheet">Cancel</button><h3>${id ? 'Edit exercise' : 'New exercise'}</h3><button class="link strong" data-a="saveEx">Save</button></div>
     <div class="sh-body"><div class="field"><input data-bind="edit.name" value="${esc(x.name)}" placeholder="Name, e.g. Hammer Strength Pullover" aria-label="Exercise name"></div><p class="err" id="ex-err"></p>
     <p class="label">Section</p><div class="chips" id="sec-chips">${S.sections.map(s => `<button class="chip ${s.id === x.sec ? 'on' : ''}" data-a="editSec" data-id="${s.id}">${esc(s.name)}</button>`).join('')}</div>
     <p class="label">Variation of</p>
     ${hasKids ? `<p class="muted hint">This is a main lift with ${kidsOf(id).length} variations, so it can't be a variation itself.</p>` : `<select class="select" data-bind="edit.parent" aria-label="Variation of"><option value="">None, it's its own lift</option>${mains.map(m => `<option value="${m.id}" ${m.id === x.parent ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>`}
-    <p class="label">Logged as</p>${seg('editKind', [['', 'Weight & reps'], ['cardio', 'Time & distance']], x.kind || '')}
+    <p class="label">Logged as</p>${seg('editKind', [['', 'Weight & reps'], ['hold', 'Weight & time'], ['cardio', 'Distance & time']], x.kind || '')}
+    ${id && sessionsFor(id).length ? '<p class="muted hint">Changing this doesn’t convert sets you’ve already logged. For a static hold, make a variation instead.</p>' : ''}
     <p class="label">Muscles</p><p class="muted hint">Tap once for main muscle (1 set), twice for helping muscle (½ set).</p>
     <div class="chips" id="m-chips">${muscleChips(UI.edit.m)}</div>
     <p class="label">Machine settings</p><textarea class="notes small" data-bind="edit.note" placeholder="Seat height, grip, cues…">${esc(x.note || '')}</textarea>
@@ -1027,7 +1066,14 @@ async function exportData() {
 function whatsNew() {
   sheet(`<div class="sh-hd"><span></span><h3>What's new</h3><button class="link strong" data-a="closeSheet">Done</button></div>
     <div class="sh-body"><h2 style="margin:4px 4px 12px">Lift Log ${APP_VERSION}</h2><div class="card list news">
-    ${[['note', 'Notes and machine settings', 'In an exercise’s ⋯ menu: a note for today, and machine settings that show every time you do it.'],
+    ${[['trash', 'Skip an exercise', '“Remove exercise” now sits right under the sets. It only affects today’s workout, and you can undo it.'],
+      ['check', 'Clean up duplicates', 'If the Library lists an exercise twice, it offers to clean up. You see how many sessions each copy has and can merge their history.'],
+      ['chart', 'Faster Library', 'Sections fold in and out, and each exercise shows a small graph of your last 3 months.'],
+      ['target', 'Better graphs', 'Tap a point to see the set behind it. The number on top is now your best in the period, not your latest.'],
+      ['timer', 'Weight and time', 'Exercises and variations can be logged as weight and time, with a stopwatch. Good for static holds.'],
+      ['plus', 'Plus and minus', 'Add small plates while you type a weight, like 50 + 2.5 + 1.25.'],
+      ['trophy', 'Your total', 'Ranks shows your squat, bench and deadlift total even before you log your bodyweight.'],
+      ['note', 'Notes and machine settings', 'In an exercise’s ⋯ menu: a note for today, and machine settings that show every time you do it.'],
       ['plus', 'Gym pin', 'Tap a set number and choose “Gym pin used” to add the pin’s weight (set it in Settings).'],
       ['check', 'Fixes', 'Suggested weight and reps now come from the same set last time in this program. RPE or RIR is remembered per exercise. The video analyzer is less quick to call a set RPE 10 and learns from how hard sets felt.'],
       ['info', 'RPE guide', 'Tap the ⓘ next to RPE above your sets for a short guide to rating effort accurately.'],
@@ -1169,7 +1215,7 @@ const A = {
     const items = [];
     if (fam) items.push({ label: 'Switch variation', run: () => A.switchVar(el) });
     items.push({ label: 'Swap exercise', run: () => openPicker(ids => { if (!ids.length) return; e.exId = ids[0]; if (k === 'a') { const ph = placeholders(ids[0], e.sets.length, ''); e.sets.forEach((s, i) => { if (!s.done) { s.pw = ph[i][0]; s.pr = ph[i][1]; } }); markActivePRs(); } save(); render(); }, 'Swap for') });
-    if (k === 'a' && !isCardio(x)) items.push({ label: 'Add warm-up sets', run: () => addWarmups(e) });
+    if (k === 'a' && !noReps(x)) items.push({ label: 'Add warm-up sets', run: () => addWarmups(e) });
     const nxt = w.exercises[ei + 1];
     if (e.ss) items.push({ label: 'Remove from superset', run: () => { const g = e.ss; delete e.ss; const left = w.exercises.filter(y => y.ss === g); if (left.length < 2) left.forEach(y => delete y.ss); save(); render(); } });
     else if (nxt) items.push({ label: `Superset with ${ex(nxt.exId).name}`, run: () => { const g = nxt.ss || uid(); e.ss = g; nxt.ss = g; save(); render(); } });
@@ -1177,7 +1223,7 @@ const A = {
     items.push({ label: x.note ? 'Edit machine settings' : 'Machine settings', run: () => openNote(x.id) });
     items.push({ label: 'View history and graphs', run: () => push({ v: 'exercise', id: x.id }) });
     if (!isCardio(x)) for (const t of ['RPE', 'RIR', 'off'].filter(t => t !== e.et)) items.push({ label: t === 'off' ? 'Hide effort column' : `Use ${t}`, run: () => { e.et = t; x.et = t; save(); render(); toast(`${x.name} will use ${t === 'off' ? 'no effort column' : t} from now on`); } });
-    items.push({ label: 'Remove exercise', danger: true, run: () => { w.exercises.splice(ei, 1); if (k === 'a') { recomputeRests(w); markActivePRs(); } save(); render(); } });
+    items.push({ label: 'Remove from this workout', danger: true, run: () => removeEx(k, ei) });
     const c = await actionSheet(items, { title: x.name });
     if (c >= 0) items[c].run();
   },
@@ -1224,7 +1270,7 @@ const A = {
     if (!s.done) {
       if (s.w === '' && s.pw !== '') s.w = s.pw;
       if (s.r === '' && /^\d+([.,]\d+)?$/.test(s.pr)) s.r = s.pr;
-      if (!(num(s.r) > 0)) { toast(isCardio(ex(e.exId)) ? 'Enter minutes first' : 'Enter reps first'); $(`[data-bind="set:a:${el.dataset.ei}:${el.dataset.si}:r"]`)?.focus(); return; }
+      if (!(num(s.r) > 0)) { toast(isCardio(ex(e.exId)) ? 'Enter minutes first' : isHold(ex(e.exId)) ? 'Enter the time first' : 'Enter reps first'); $(`[data-bind="set:a:${el.dataset.ei}:${el.dataset.si}:r"]`)?.focus(); return; }
       s.done = true; s.doneAt = Date.now(); haptic();
     } else { s.done = false; s.doneAt = null; }
     recomputeRests(w); markActivePRs(); save(); render();
@@ -1264,7 +1310,7 @@ const A = {
     w.end = Date.now(); recomputeRests(w);
     delete w.lastDoneAt; delete w.lastLabel;
     S.workouts.push(w); S.active = null; recomputeAllPRs(); save(true); render(); haptic();
-    const prs = w.exercises.flatMap(e => e.sets.filter(s => s.isPR).map(s => `${ex(e.exId).name}: ${setLabel(s)}`));
+    const prs = w.exercises.flatMap(e => e.sets.filter(s => s.isPR).map(s => `${ex(e.exId).name}: ${setLabel(s, undefined, labelKind(ex(e.exId)))}`));
     sheet(`<div class="sh-body" style="padding-top:18px"><div class="done-hero"><div class="ok">${I.check}</div><h2>${esc(w.name)}</h2><p class="muted">Saved · ${fmtDur(w.end - w.start)}</p></div>
       <div class="stats"><div class="stat"><div class="k">Volume</div><div class="v">${fmtVol(wVolume(w))}</div></div><div class="stat"><div class="k">Working sets</div><div class="v">${wSets(w)}</div></div></div>
       ${prs.length ? `<p class="label">New personal records</p><div class="card">${prs.map(p => `<div>${esc(p)}</div>`).join('')}</div>` : ''}
@@ -1429,7 +1475,7 @@ const A = {
   },
 };
 
-Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS);
+Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS);
 
 function openNote(id) {
   const x = ex(id);
@@ -1610,7 +1656,7 @@ document.addEventListener('input', e => {
   const b = e.target.dataset.bind; if (!b) return;
   const v = e.target.value, p = b.split(':');
   if (p[0] === 'set') {
-    const w = getW(p[1]), s = w.exercises[+p[2]].sets[+p[3]]; s[p[4]] = v;
+    const w = getW(p[1]), s = w.exercises[+p[2]].sets[+p[3]]; s[p[4]] = p[4] === 'w' ? calcVal(v) : v;
     if (p[1] === 'a') markActivePRs(); else s.done = num(s.r) > 0;
   }
   else if (p[0] === 'wn') getW(p[1]).notes = v;
