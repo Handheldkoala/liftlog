@@ -231,6 +231,7 @@ function routeTitle(r) {
   if (!r) return UI.tab === 'train' && S.active ? 'Workout' : TITLES[UI.tab];
   if (r.v === 'program') return S.programs.find(p => p.id === r.id)?.name || 'Program';
   if (r.v === 'exercise') return ex(r.id).name;
+  if (r.v === 'physique') return 'Physique';
   if (r.v === 'workout') return S.workouts.find(w => w.id === r.id)?.name || 'Workout';
   return '';
 }
@@ -245,7 +246,7 @@ function render(anim) {
   const key = UI.tab + ':' + (r ? r.v + r.id : 'root') + (UI.tab === 'train' && !r && S.active ? S.active.id : '');
   for (const u of UI.urls) URL.revokeObjectURL(u);
   UI.urls = [];
-  view.innerHTML = r ? ({ program: vProgram, exercise: vExercise, workout: vWorkout })[r.v](r.id)
+  view.innerHTML = r ? ({ program: vProgram, exercise: vExercise, workout: vWorkout, physique: vPhysique })[r.v](r.id)
     : ({ train: vTrain, history: vHistory, analyze: vAnalyze, library: vLibrary, profile: vProfile })[UI.tab]();
   view.scrollTop = key === UI.lastKey ? UI.scroll[key] : (anim === 'push' ? 0 : UI.scroll[key] || 0);
   UI.lastKey = key;
@@ -255,7 +256,7 @@ function render(anim) {
     view.animate([{ transform: `translateX(${dx})`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 420, easing: 'cubic-bezier(.32,.72,0,1)' });
   }
   bindScrollers();
-  updateRestbar(true); tick(); syncWake();
+  updateRestbar(true); tick(); syncWake(); physGuard();
 }
 
 /* ---------- small components ---------- */
@@ -290,6 +291,7 @@ function vTrain() {
   const loose = S.programs.filter(p => !p.split || !(S.splits || []).some(s => s.id === p.split));
   const last = [...S.workouts].sort((a, b) => b.start - a.start)[0];
   return header('Train') + `<div class="pad">
+    ${weekCard()}
     <button class="big-btn" data-a="startEmpty">${I.plus} Start empty workout</button>
     ${splits}
     <div class="sec-hd"><h2>${splits ? 'Other programs' : 'Programs'}</h2><button class="link strong" data-a="newMenu">New</button></div>
@@ -439,7 +441,9 @@ function vHistory() {
   const progIds = [...new Set(S.workouts.map(w => w.programId).filter(id => id && S.programs.some(p => p.id === id)))];
   const chips = progIds.length ? `<div class="chip-row">${[['all', 'All'], ...progIds.map(id => [id, S.programs.find(p => p.id === id).name]), ['none', 'No program']]
     .map(([v, l]) => `<button class="chip ${UI.histProg === v ? 'on' : ''}" data-a="histProg" data-v="${v}">${esc(l)}</button>`).join('')}</div>` : '';
-  return header('History', { sub }) + `<div class="pad">${beta('sort') ? histTools() : searchBox('histQ', UI.histQ, 'Search workouts or exercises')}
+  const right = S.workouts.length ? calToggle() : '';
+  if (right && histCal()) return header('History', { sub, right }) + `<div class="pad">${monthCal()}</div>`;
+  return header('History', { sub, right }) + `<div class="pad">${beta('sort') ? histTools() : searchBox('histQ', UI.histQ, 'Search workouts or exercises')}
     ${beta('sort') ? '' : seg('histSort', [['new', 'Newest'], ['old', 'Oldest'], ['long', 'Longest'], ['vol', 'Volume']], UI.histSort)}${chips}
     <div id="hist-list">${histList()}</div></div>`;
 }
@@ -752,7 +756,8 @@ function bodyPane() {
     <div class="stats">
       <div class="stat"><div class="k">Latest</div><div class="v">${latest ? fmtN(latest.kg) + ' kg' : '–'}</div></div>
       <div class="stat"><div class="k">7-day average</div><div class="v">${isFinite(avg7) ? fmtN(avg7) + ' kg' : '–'}</div></div></div>
-    ${all.length ? `<div class="sec-hd"><h2>Entries</h2></div><div class="card list">${[...all].reverse().map(b => `<button class="row" data-a="bwMenu" data-id="${b.id}"><span class="row-main"><span class="row-t">${fmtN(b.kg)} kg</span></span><span class="row-v">${fmtDate(b.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span></button>`).join('')}</div>` : ''}`;
+    ${all.length ? `<div class="sec-hd"><h2>Entries</h2></div><div class="card list">${[...all].reverse().map(b => `<button class="row" data-a="bwMenu" data-id="${b.id}"><span class="row-main"><span class="row-t">${fmtN(b.kg)} kg</span></span><span class="row-v">${fmtDate(b.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span></button>`).join('')}</div>` : ''}
+    <div class="sec-hd"></div><button class="link block quiet" data-a="openPhysique">Physique</button>`;
 }
 
 /* ---------- Profile ---------- */
@@ -1074,7 +1079,7 @@ async function openSettings() {
     <div class="card list">
       <button class="row" data-a="exportData"><span class="row-main"><span class="row-t">Export backup</span><span class="row-s">Saves workouts, programs and bodyweight as a file</span></span>${I.chevR}</button>
       <button class="row" data-a="importData"><span class="row-main"><span class="row-t">Import backup</span><span class="row-s">Replaces what's on this phone</span></span>${I.chevR}</button></div>
-    <p class="muted hint">${storage ? esc(storage) + '. ' : ''}${Sync.on ? 'Synced to your account, except videos.' : 'Everything is stored only on this phone.'} Videos aren't included in the backup file.</p>
+    <p class="muted hint">${storage ? esc(storage) + '. ' : ''}${Sync.on ? 'Synced to your account, except videos.' : 'Everything is stored only on this phone.'} Videos and Physique photos aren't included in the backup file.</p>
     <p class="label">Beta</p><div id="beta-box">${betaBox()}</div>
     <div class="sec-hd"></div>
     <button class="big-btn ghost danger" data-a="eraseAll">Erase all data</button>
@@ -1093,7 +1098,10 @@ async function exportData() {
 function whatsNew() {
   sheet(`<div class="sh-hd"><span></span><h3>What's new</h3><button class="link strong" data-a="closeSheet">Done</button></div>
     <div class="sh-body"><h2 style="margin:4px 4px 12px">Lift Log ${APP_VERSION}</h2><div class="card list news">
-    ${[['gear', 'Beta features', 'Settings has a new Beta switch. Turn it on to try new layouts early, one by one. It is off by default.'],
+    ${[['calendar', 'Week plan', 'Choose a program for each day on the Train tab. Today’s workout is one tap away, and you can move or skip a day.'],
+      ['calendar', 'Calendar', 'Tap the calendar button in History to see a whole month. Tap a day to open the workout.'],
+      ['person', 'Physique', 'Progress photos with side-by-side comparison, at the bottom of Profile → Body. They stay on this phone, and you can lock them with a code.'],
+      ['gear', 'Beta features', 'Settings has a new Beta switch. Turn it on to try new layouts early, one by one. It is off by default.'],
       ['target', 'RPE or RIR sticks', 'Choose RPE or RIR for a whole section in Settings, or for one exercise. It also follows along when you swap exercise.'],
       ['video', 'Fairer effort from video', 'The analyzer shows RPE first, compares the speed with your best lifts, and says so when it can’t tell.'],
       ['trash', 'Skip an exercise', '“Remove exercise” now sits right under the sets. It only affects today’s workout, and you can undo it.'],
@@ -1500,15 +1508,15 @@ const A = {
   exportData,
   importData() { const i = $('#import-in'); i.value = ''; i.click(); },
   async eraseAll() {
-    if (!await confirmSheet('Erase everything', { title: 'Erase all data?', msg: 'Every workout, program, bodyweight entry and video on this phone is deleted, and you’re signed out (your account keeps its copy). Export a backup first if you might want it back.' })) return;
+    if (!await confirmSheet('Erase everything', { title: 'Erase all data?', msg: 'Every workout, program, bodyweight entry, video and Physique photo on this phone is deleted, and you’re signed out (your account keeps its copy). Export a backup first if you might want it back.' })) return;
     const theme = S.settings.theme;
     await Sync.signOut();
-    S = freshState(); S.settings.theme = theme; await DB.clearVideos(); VIDS = []; save(true);
+    S = freshState(); S.settings.theme = theme; await DB.clearVideos(); await physWipe(); VIDS = []; save(true);
     UI.stack = { train: [], history: [], analyze: [], library: [], profile: [] }; UI.tab = 'train'; render(); toast('All data erased');
   },
 };
 
-Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS, BETA_ACTIONS);
+Object.assign(A, EV_ACTIONS, PASTE_ACTIONS, SOCIAL_ACTIONS, VBT_ACTIONS, RPE_ACTIONS, EXTRA_ACTIONS, BETA_ACTIONS, PLAN_ACTIONS, PHYS_ACTIONS);
 
 function openNote(id) {
   const x = ex(id);
